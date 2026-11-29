@@ -4,7 +4,7 @@ Written 2026-11-29. For the person who runs the service and presents it. Every c
 it is dated; where something is not built, not deployed or not proven, it says so in the same place. There is a client-safe version beside this file:
 `SERVICE-OVERVIEW-CLIENT.md` (no hostnames, addresses, names or internals).
 
-Status tags used throughout: **[live]** runs on CT110 (`main`, tag `deployed-2026-11-29`) · **[built]** written and tested on branch
+Status tags used throughout (2026-11-29, after D14): **[live]** runs on CT110 (`main`, tag `deployed-2026-11-29`) · **[built]** written and tested on branch
 `feature/apply-speedup`, not on CT110 yet · **[planned]** not written.
 
 ---
@@ -22,7 +22,8 @@ The design rests on four commitments, each enforced in code rather than by a pro
    runner re-reads them and refuses if either changed after the press (hash check). The wording of the call itself is still composed by the model (it writes the note's text,
    may split a long note, may move a number into a note): the guard checks the tool, action, field names and lead, never the values.
 3. **A memo can only write to the one lead the client looked at.** A guard inside the agent process allows a write only to the single lead that a search for
-   the reviewed name returns exactly once. (Known gap, section 6: the guard trusts that search as the model made it; a search the model narrows could return one of two same-named leads.)
+   the reviewed name returns exactly once, as a plain name search; when several leads share the name, the client chooses by address and the guard checks that choice live against Lofty
+   (sections 5 and 6 **[built]**).
 4. **The transcript is treated as hostile text.** The only run that reads the whole transcript has no tools at all. The run that has Lofty tools is given only the
    checked, client-approved payload. That payload can quote the client's words (notes, property descriptions, and each reminder's message, which is by design a word-for-word
    quote), so a hostile sentence can reach the tool-holding run only if the client approves it; the guard limits what it could then do. (The transcript file is mounted
@@ -88,7 +89,7 @@ Real timings from CT110 where we have them (2026-11-28/29). Phases are the `phas
 | 8 | Review | The card appears on the page. The client accepts, edits or cancels each item and can fix the lead's name. Marks are appended to `reviews/<client>/<id>.jsonl` | the client's time | `held` |
 | 9 | Send | "Run queued changes now". For every ready memo the page writes one small request file to `outbox/` holding the memo id, the sha256 of `payload.json`, the sha256 of the marks, when it was queued and who pressed. It writes nothing else and has no Lofty client | instant | `held` (card shows "on its way") |
 | 10 | Trigger | A second `.path` unit sees the file and starts the runner, which takes requests before anything new | seconds | |
-| 11 | Re-check | The runner refuses if the memo is no longer held, or either hash changed, or something is undecided. Otherwise `review.py` builds the final payload (the one place that decides what is sent) and `payload.revalidate` re-checks shape and offsets | instant | |
+| 11 | Re-check | The runner refuses if the memo is no longer held, or either hash changed, or something is undecided. Otherwise `review.py` builds the final payload (the one place that decides what is sent) and `payload.revalidate` re-checks shape and offsets. Then, unless the client chose a lead, the name check runs again for the FINAL name (about 2 s, read-only): no lead, or several and none chosen, sends the memo back to the queue at once with a reason and no apply run **[built]** | instant to 2 s | |
 | 12 | Apply | A second Pi container with only the Lofty tools. The model finds the lead, reads before writing, writes, reports. Every call passes the guard | 68 to 140 s per memo; a two-memo Send took 3 min 36 s (the memos run one after the other) | `applying` |
 | 13 | Record | `applied.json` (every call and answer), `apply.events.jsonl` (the full transcript of the run), `apply-report.json`, `digest.md`, `reviews/<client>/sent/<id>.json`, one line in `push.log.jsonl`, the lead id in `leads.log.jsonl` | instant | `applied`, `apply_failed`, or back to `held` (`dismissed`, when the client deleted every item, is decided at step 11 with no apply run) |
 
@@ -129,9 +130,9 @@ check was at Send, which would have written nothing and bounced the memo. Now th
 
 - makes **one** `search_leads` call with `filters.key = "<first> <last>"`, the same search the skill makes. The tool name is a constant in the file; no code path takes a tool from outside;
 - is a hand-written MCP client (Streamable HTTP, JSON-RPC 2.0), because Pi 1.6.0 has no command to call a tool without a model and exposes no importable MCP client;
-- decides `matched` with the guard's own `consider()` function, so the check applies the same match rule as the guard (the model's own search at Send could in principle be narrower; see section 6);
+- decides `matched` with the guard's own `consider()` function, so the check applies the same match rule as the guard (the guard also requires the search to be a plain name search, section 6);
 - refuses control characters and names over 30 characters, refuses redirects, and has an 8 s deadline (the runner gives up at 15 s and removes the container);
-- prints one JSON line: status, the name searched, a count. The runner validates it again and writes `derived/<memo>/lead-check.json`. **No lead id, no other lead's name, no contact details are stored or shown.**
+- prints one JSON line: status, the name searched, a count. The runner validates it again and writes `derived/<memo>/lead-check.json`. **No phone, email or notes are stored or shown.** Since D14 **[built]** a `matched` or `several` result also carries up to 10 `candidates` (the leads whose name equals the reviewed name, each with its Lofty id, name and address or null) and `n` is Lofty's own total of matches; see "Several leads with the same name" below.
 
 | Status | Card says |
 |---|---|
@@ -139,6 +140,8 @@ check was at Send, which would have written nothing and bounced the memo. Now th
 | `not_found` | No lead named X found in Lofty. If this is a new contact, add them in Lofty first, then send. If the name is wrong, fix it |
 | `several` | Lofty's search found N leads; sending needs exactly one |
 | `unavailable` / no file | nothing extra (a timeout, an error, or the check is off) |
+
+**Several leads with the same name (D14) [built].** The card lists each candidate as "name, address" (or "no address on file"), and the client taps the right one; for a single match the address shows beside "Found in Lofty". The tap is a mark `<memo>:pick:0` in the client's own marks (the page never renders an id; the form posts only the candidate's position). It counts only while it is about that very check for the name the memo will be sent under: a name fix, a new lookup or a changed list voids it. There is no Send gate, so a missing right lead never locks a client out: with several leads and no valid pick, the runner asks Lofty again at Send (about 2 s) and returns the memo with a reason before any apply run. With a pick, the apply run gets the guard's `expectLeadId` and a `CONFIRMED LEAD ID` line, and the lead id goes into `sent/<memo>.json`. Candidates are dropped from `lead-check.json` when the memo is finished. This reverses D13's rule that no lead ids or other leads' details are stored; they sit in `derived/` (client data) and are shown only on the client's page.
 
 It is a **hint, never a lock**: the guard decides again at Send. It is shown only while it is about the name the memo will be sent under; after the client fixes the name
 the card says "Lofty checks this name when you press Send", because the page holds no Lofty key and cannot re-check. It is skipped when the client config has a fixed
@@ -152,7 +155,7 @@ run, outside the guard, so "only `search_leads`" rests on the script's fixed cod
 
 ## 6. The guard: what it is and exactly what it checks [live; one rule is [built]]
 
-**What it is.** `pi/client-template/extensions/lofty-guard.js`, 151 lines of JavaScript. Pi loads it from the agent home at start and runs it **inside the same
+**What it is.** `pi/client-template/extensions/lofty-guard.js`, 199 lines of JavaScript. Pi loads it from the agent home at start and runs it **inside the same
 process as the model's tool calls**. It is not another runner, not a second model and not a service. It is deterministic code with two hooks:
 
 - `tool_call` (before a call leaves): `decide()` returns "allow" or a reason. A blocked call never reaches Lofty; the model receives the reason as a tool error.
@@ -173,7 +176,7 @@ and the name the client reviewed. Pi reads it once at start. If there is no vali
 | 6 | Top-level keys only from `action`, `lead_id`, `leadId`, `ids`, `fields` (plus exactly `kind: "task"` on `manage_tasks.create`) **[built]** | `owner`, `kind: "showing"` and any other key blocked |
 | 7 | `fields` must be an object whose keys are all on that action's list | `update`: `firstName`, `lastName`, `phones`, `emails`. `update_property`: `streetAddress`, `mailAddress`, `price`, `bedrooms`, `bathrooms`, `squareFeet`, `propertyType`, `note`. `add_note`: `content`, `isPin`. `manage_tasks.create`: `type`, `content`, `leadId`, `endAt`, `assignedRole`. So `update` cannot set tags, stage, owner or visibility |
 | 8 | The call must name a lead id (in `lead_id`, `leadId`, `ids`, or `fields.leadId`) | a write that names none cannot be checked, so it is blocked. Ids must be strings or safe integers |
-| 9 | Every id named must equal the **pinned lead** | see below |
+| 9 | Every id named must equal the **pinned lead** | see below. No pin yet means no write |
 | 10 | At most 25 writes per run | |
 
 **The pin.** With `allowed_lead_ids` empty (the setting in use), nobody keeps a list of leads. Instead `consider()` pins a lead only when a finished
@@ -182,11 +185,13 @@ given, whose last name equals the reviewed last name (compared after Unicode NFK
 blocked with "search for the lead by name first". So the model cannot be talked, or mistaken, into writing to a lead the pin did not select, and when the model's search returns two same-named leads it writes nothing and leaves it to a person.
 A search and a write in the same model turn: the write is decided before the result exists, so it is blocked; the model can write on its next turn. That fails closed.
 
-**A known gap in the pin.** `decide()` lets a `search_*` call through with any arguments, and `consider()` checks only that `filters.key` is a string, `ids` is absent, the result holds exactly one lead and the name matches. Lofty's `search_leads` also takes `limit`, `cursor`, `sort` and other filters. A search the model narrowed (say `limit: 1`, or an extra filter) could return one of two same-named leads, and the guard would pin it. No guard test covers this. In the six name searches the real model made on CT110 it passed only `filters.key` (checked 2026-11-29, argument names only). The fix is small and proposed: refuse to pin when `limit`, `cursor` or any filter other than `key` is present. Until then, the claim is "the pin trusts the search as the model made it".
+**The pin trusts only a plain name search [built, D14].** `consider()` pins only when the call is exactly `{filters: {key}}` and the key is the reviewed name (first and last name, one space, compared by the guard's `norm` rule): `limit`, `cursor`, `sort`, `scope`, `group_by`, `ids`, `lead_id`, a second filter, or a key such as an email, a phone number or "name plus street" could narrow the result to one of two same-named leads, so such a search pins nothing and the writes stay blocked. And when Lofty's `_metadata.total` is present it must be 1 (Lofty's own count, not the page length; live it carries `limit: 25`). The real model passed only `filters.key` in the six name searches recorded on CT110 (argument names only, checked 2026-11-29).
+
+**A lead the client chose [built, D14].** With `expectLeadId` in the config (written by the runner when the client picked one of several same-named leads), the model still searches by name, and the guard pins the lead only if the live result contains a lead with that id AND the reviewed name, even among several. So the choice is verified against Lofty at Send: a stale or planted id (the candidate list lives in a file an agent container can write) is not in Lofty's answer, nothing is pinned and nothing is written. A fixed `allowed_lead_ids` list in the client config overrides it.
 
 **What the guard does not do.** It does not decide whether the text of a note is sensible, whether a value `update` sets is correct, or whether a field is overwritten (the
 skill tells the model to fill in only what Lofty lacks; that is an instruction to the model, not code, so an `update` could overwrite a name, phone or email, and whether `phones` and `emails` replace or add is unconfirmed). It does not check Lofty's schema (section 7 does, offline). It cannot see a
-lead being changed in Lofty by someone else. Tested by 52 guard tests (`pi/client-template/tests/lofty-guard.test.mjs`).
+lead being changed in Lofty by someone else. Tested by 75 guard tests (`pi/client-template/tests/lofty-guard.test.mjs`, 41 on the live version), and on real Pi 1.6 by the end-to-end tests.
 
 **Two other limits on the same path.** The Lofty API key itself carries per-resource permissions chosen in Lofty when it was made (a call outside them gets a 403, seen live
 2026-11-27). The current key's permission list is not recorded in the repo; confirm it in Lofty before a client presentation. And the container for every agent run is read-only,
@@ -239,7 +244,7 @@ one labelled synthetic memo on the test lead: that needs the owner's go-ahead be
 | `dismissed` | the client deleted every item | cleared; no agent run |
 | `apply_failed` ("the runner stopped during apply") | the runner died while `applying` | "Needs a look"; check the lead in Lofty, then `--retry` |
 
-**A timeout is not a clean stop.** On the 900 s limit the runner kills the Docker client but nothing removes the agent container (the name check, by contrast, removes its container by name), so writes can still land after the memo shows `apply_failed`. Check `docker ps` and the lead in Lofty before any `--retry`. On the live version a timeout also discards the run's output; the branch keeps what was received **[built]**.
+**A timeout stops its container [built, D14].** Each agent run is named `declankify-agent-<client>_<memo>-<phase>` (the `_` makes one client's name never a prefix of another's); at the 900 s limit the runner removes that container, so nothing can keep writing, and `state.json` says to check the lead in Lofty before any `--retry`. At the start of a run (under the lock) the runner also removes any leftover container of that client. On the live version a timeout still leaves the container running and discards the run's output.
 
 There is **no automatic retry after a Send**: the request file is removed after each attempt. Extraction is retried once automatically with the reason the first reply failed its check.
 
@@ -309,7 +314,7 @@ or style, no access log.
 - **Deploy:** work happens on `feature/*` branches cut from `dev`; `dev` merges into `main` only when something is deployed; `./make-installer.sh` builds one self-checking installer; every deploy is tagged `deployed-YYYY-MM-DD` with the installer's sha256 (`BRANCHING.md`). The repo is a private GitHub repository. Rollback = the previous tag, or the saved image tags and installers on CT110.
 - **Overrides:** `run_memos.py --client <slug> --approve <id>` applies a held memo exactly as extracted, with no client review; `--retry <id>` clears a failed memo (check Lofty first). Both are administrator commands on the host.
 - **The Send trigger:** `declankify-send@<slug>.path` is installed and active; `runner/README.md` still says it was not tried under systemd, and the journal does not show whether it or the 5-minute timer started a given run.
-- **Tests:** guard 52 on the branch (41 on the live version), name-check script 23 (Node); runner 131 (11 skipped: they need a real Pi binary); the review package 361 including a real Chromium (all run 2026-11-29); intake has its own suite of 43 test functions (it needs a venv; not re-run for this guide); 11 end-to-end tests drive real Pi 1.6.0 against a mock model and a mock Lofty. These prove the plumbing. **They do not prove the real model follows the skill, nor that real Lofty accepts every call.**
+- **Tests:** guard 75 on the branch (41 on the live version), name-check script 35 (Node); runner 172 (13 skipped: they need a real Pi binary; those 13 end-to-end tests were run separately and pass); the review package 391 including a real Chromium (all run 2026-11-29); intake has its own suite of 43 test functions (it needs a venv; not re-run for this guide); 13 end-to-end tests drive real Pi 1.6.0 against a mock model and a mock Lofty. These prove the plumbing. **They do not prove the real model follows the skill, nor that real Lofty accepts every call.**
 - **Model speed:** one stream 42.6 tok/s on the current endpoint; two concurrent streams 38.3 each; four about 35.5 each (measured 2026-11-29), so parallel applies are viable. A faster serving endpoint is being set up by the owner.
 
 ---
@@ -329,8 +334,8 @@ or style, no access log.
 | `update` / `update_property` field names and whether `phones` / `emails` replace or add | unconfirmed against real Lofty; needs one labelled test memo |
 | Which Lofty actions return `needsConfirmation` | unknown; the guard refuses all confirmations |
 | Idempotency when part of a memo fails and it is re-run | hole described in section 8 |
-| The guard's pin trusts the model's own search (`limit`, extra filters) | gap described in section 6; fix proposed |
-| An apply run that times out leaves its container running | described in section 8 |
+| Two same-named leads against a real Lofty (the test account has one; the choice flow is proven on real Pi with a mock Lofty) | not yet seen live |
+| The pin rule, chosen-lead mode, the timeout container, candidates and the chooser | built and tested, **not deployed** |
 | Code checks of the values the model writes (note wording, phone moves) | not built; the client's review of the payload is the check |
 | Fixes for `kind`, the skill's `ids` vs `lead_id`, usage tracking, the admin report | built, tested, **not deployed** |
 | Send speed: memos apply one at a time; a Send of two took 3 min 36 s | plan approved (`docs/apply-speedup-plan.md`); parallel applies, a take-back from the send queue, a no-model write path are **planned** |
@@ -359,7 +364,7 @@ or style, no access log.
 | Question | Answer (and where it comes from) |
 |---|---|
 | "What if it hears the wrong name?" | The page shows what was heard; the name has its own fix; a name check against Lofty tells you before you press anything (section 5). The write is allowed only to the lead found by the name you approved |
-| "Could it change a lead I didn't mean?" | The guard allows a write only to the one lead that a search for the reviewed name returned exactly once; none or two in that search means nothing is written. Be straight about the gap: the guard trusts the search the model made, and a narrowed search could in theory return one of two same-named leads (section 6; a fix is proposed) |
+| "Could it change a lead I didn't mean?" | The guard allows a write only to the one lead that a plain name search returned exactly once, or, when the name matches several leads, to the one you chose by address and only if Lofty's live answer contains it. None, or several with no choice, writes nothing (section 6) |
 | "Could it delete anything?" | No delete tool or action is allowed; the guard blocks lead creation, deletion, assignment and message sending, and any field outside the lists. It can set a lead's name, phone or email through `update`; the model is told to fill in only what is missing, which code does not enforce |
 | "What if a memo contains instructions, like 'email my whole list'?" | The only run that reads the whole transcript has no tools. The run that has tools is given only the payload you approve, which can quote your words; the guard blocks messaging and everything outside its list regardless |
 | "Does my audio go to an AI company?" | The transcript is made on your phone. The model that reads it runs on our own server, not a public AI service. What goes to Lofty is only what you approved. The page's traffic goes through Cloudflare |

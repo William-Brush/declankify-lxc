@@ -1,7 +1,7 @@
 // node --test pi/client-template/tests/lofty-guard.test.mjs   (Node 22+, no dependencies)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decide, leadIdsIn, consider, loadConfig } from "../extensions/lofty-guard.js";
+import { decide, leadIdsIn, consider, loadConfig, isNameSearch, nameMatches, leadIdOf } from "../extensions/lofty-guard.js";
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -153,3 +153,138 @@ test("config: pin mode needs the reviewed name, or the config is invalid and eve
   assert.equal(loadConfig(write({ ...base, leadName: { firstname: "Test", lastname: "Testerson" } })).leadName.firstname, "Test");
   assert.notEqual(loadConfig(write({ ...base, allowedLeadIds: ["1"] })), null);        // a fixed list needs no name
 });
+
+// ---- the pin trusts only a plain name search ----
+const one = [lead(5001, "Test", "Testerson")];
+test("pin gap: a search with any extra argument pins nothing, even when it returns one lead with the reviewed name", () => {
+  for (const extra of [{ limit: 1 }, { cursor: "abc" }, { sort: "A2Z" }, { scope: "leads" }, { group_by: "stage" }, { metric: "count" }, { lead_id: "5001" }, { ids: null }]) {
+    assert.equal(see({ ...nameSearch, ...extra }, one).pinned, null, JSON.stringify(extra));
+  }
+});
+test("pin gap: a second filter, or no key, pins nothing", () => {
+  assert.equal(see({ filters: { key: "Test Testerson", stage: "Active" } }, one).pinned, null);
+  assert.equal(see({ filters: { stage: "Active" } }, one).pinned, null);
+  assert.equal(see({ filters: {} }, one).pinned, null);
+  assert.equal(see({}, one).pinned, null);
+});
+test("pin gap: filters must be an object and key a string", () => {
+  assert.equal(see({ filters: "Test Testerson" }, one).pinned, null);
+  assert.equal(see({ filters: ["Test Testerson"] }, one).pinned, null);
+  assert.equal(see({ filters: { key: 5 } }, one).pinned, null);
+  assert.equal(see(null, one).pinned, null);
+});
+test("pin gap: the plain name search still pins", () => assert.equal(see(nameSearch, one).pinned, "5001"));
+test("isNameSearch is exact", () => {
+  assert.equal(isNameSearch({ filters: { key: "x" } }), true);
+  assert.equal(isNameSearch({ filters: { key: "x" }, limit: 5 }), false);
+  assert.equal(isNameSearch(undefined), false);
+});
+
+// ---- Lofty's own total: a partial page is never a single lead ----
+const seeTotal = (leads, total, c = pinCfg()) => {
+  const s = { writes: 0, pinned: null };
+  consider("mcp__lofty__search_leads", nameSearch, text({ _metadata: { total }, leads }), undefined, false, c, s);
+  return s;
+};
+test("total: one lead on the page but a total of two pins nothing (a narrowed or partial result)", () => {
+  assert.equal(seeTotal(one, 2).pinned, null);
+  assert.equal(seeTotal(one, 0).pinned, null);
+  assert.equal(seeTotal(one, "1").pinned, null);
+  assert.equal(seeTotal(one, null).pinned, null);
+});
+test("total: a total of one pins; a result with no _metadata at all still works as before", () => {
+  assert.equal(seeTotal(one, 1).pinned, "5001");
+  const s = { writes: 0, pinned: null };
+  consider("mcp__lofty__search_leads", nameSearch, text({ leads: one }), undefined, false, pinCfg(), s);
+  assert.equal(s.pinned, "5001");
+});
+test("total also read from structured content", () => {
+  const s = { writes: 0, pinned: null };
+  consider("mcp__lofty__search_leads", nameSearch, [], { leads: one, _metadata: { total: 3 } }, false, pinCfg(), s);
+  assert.equal(s.pinned, null);
+});
+
+// ---- expectLeadId: the client chose one of several same-named leads; the choice is checked live ----
+const expectCfg = (id = "5002") => ({ ...pinCfg(), expectLeadId: id });
+const several = [lead(5001, "Test", "Testerson"), lead(5002, "Test", "Testerson"), lead(5003, "Test", "Testerson")];
+test("expectLeadId: the chosen lead is pinned even though the result holds several", () => {
+  assert.equal(seeTotal(several, 3, expectCfg()).pinned, "5002");
+  assert.equal(see(nameSearch, several, { c: expectCfg("5003") }).pinned, "5003");
+});
+test("expectLeadId: a chosen id that is not in Lofty's answer pins nothing (a stale or planted id is harmless)", () => {
+  assert.equal(seeTotal(several, 3, expectCfg("9999")).pinned, null);
+  assert.equal(seeTotal([], 0, expectCfg()).pinned, null);
+});
+test("expectLeadId: the chosen id must also carry the reviewed name", () => {
+  assert.equal(seeTotal([lead(5001, "Test", "Testerson"), lead(5002, "Someone", "Else")], 2, expectCfg("5002")).pinned, null);
+});
+test("expectLeadId: the id twice in a result pins nothing (ambiguous)", () => {
+  assert.equal(seeTotal([lead(5002, "Test", "Testerson"), lead(5002, "Test", "Testerson")], 2, expectCfg()).pinned, null);
+});
+test("expectLeadId: still only a plain name search, still an error never pins, the first pin stands", () => {
+  const s1 = { writes: 0, pinned: null };
+  consider("mcp__lofty__search_leads", { ...nameSearch, limit: 1 }, text({ leads: several }), undefined, false, expectCfg(), s1);
+  assert.equal(s1.pinned, null);
+  assert.equal(see(nameSearch, several, { c: expectCfg(), isError: true }).pinned, null);
+  const s2 = see(nameSearch, several, { c: expectCfg("5002") });
+  consider("mcp__lofty__search_leads", nameSearch, text({ leads: several }), undefined, false, expectCfg("5003"), s2);
+  assert.equal(s2.pinned, "5002");
+});
+test("expectLeadId: writes go only to the chosen lead, and only after the search found it", () => {
+  const c = expectCfg("5002");
+  const s = { writes: 0, pinned: null };
+  assert.match(run("manage_leads", note("5002"), c, s), /no lead has been confirmed/);          // nothing chosen is trusted before the live search
+  consider("mcp__lofty__search_leads", nameSearch, text({ leads: several }), undefined, false, c, s);
+  assert.equal(run("manage_leads", note("5002"), c, s), null);
+  assert.match(run("manage_leads", note("5001"), c, s), /not the lead this memo was confirmed for/);
+  assert.equal(run("manage_tasks", { action: "create", fields: { leadId: "5002", type: "Other" } }, c, s), null);
+  assert.match(run("manage_tasks", { action: "create", fields: { leadId: "5003", type: "Other" } }, c, s), /not the lead this memo was confirmed for/);
+});
+test("the refusal before a lead is confirmed tells the model how to search", () => {
+  assert.match(run("manage_leads", note("5001"), pinCfg(), { writes: 0, pinned: null }), /only filters\.key/);
+});
+test("config: expectLeadId must be digits, and cannot be combined with a fixed list", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-"));
+  const write = (o) => { const f = join(dir, "g.json"); writeFileSync(f, JSON.stringify(o)); return f; };
+  const base = { allowedLeadIds: [], leadName: { firstname: "Test", lastname: "Testerson" }, allowedWrites: { manage_leads: ["add_note"] } };
+  assert.equal(loadConfig(write({ ...base, expectLeadId: "5002" })).expectLeadId, "5002");
+  assert.equal(loadConfig(write(base)).expectLeadId, null);
+  for (const bad of ["abc", "", "12 34", 5002, "9007199254740993", "-1", ["5002"]]) assert.equal(loadConfig(write({ ...base, expectLeadId: bad })), null, JSON.stringify(bad));
+  assert.equal(loadConfig(write({ ...base, allowedLeadIds: ["1"], expectLeadId: "5002" })), null);
+});
+test("nameMatches and leadIdOf: the one rule", () => {
+  const n = { firstname: "Test", lastname: "Testerson" };
+  assert.equal(nameMatches(lead(1, "TEST", " testerson "), n), true);
+  assert.equal(nameMatches(lead(1, "Test", "Other"), n), false);
+  assert.equal(nameMatches(lead(1, "Test", "Anything"), { firstname: "Test", lastname: null }), true);
+  assert.equal(nameMatches(lead(1, "Test", "Testerson"), { firstname: "" }), false);
+  assert.equal(leadIdOf({ leadId: 5 }), "5");
+  assert.equal(leadIdOf({ id: "7" }), "7");
+  assert.equal(leadIdOf({ leadId: 9007199254740993 }), null);
+  assert.equal(leadIdOf({}), null);
+});
+
+// ---- the search must be for the reviewed name (a narrowing key would let the model choose among same-named leads) ----
+test("narrowing: a key that is not the reviewed name pins nothing, even when it returns one lead with that name", () => {
+  for (const key of ["john@example.test", "555-0100", "Test Testerson Oak Street", "Test", "Testerson", "Test Testerson Jr", "someone else", ""]) {
+    assert.equal(see({ filters: { key } }, one).pinned, null, JSON.stringify(key));
+  }
+});
+test("narrowing: case, spacing and Unicode form of the reviewed name still pin", () => {
+  assert.equal(see({ filters: { key: "  TEST   testerson " } }, one).pinned, "5001");
+  assert.equal(see({ filters: { key: "Test Testerson" } }, one).pinned, "5001");
+});
+test("narrowing: with only a first name reviewed the key is that first name", () => {
+  const c = { ...pinCfg(), leadName: { firstname: "Test", lastname: null } };
+  assert.equal(see({ filters: { key: "Test" } }, one, { c }).pinned, "5001");
+  assert.equal(see({ filters: { key: "Test Testerson" } }, one, { c }).pinned, null);
+});
+test("narrowing: expectLeadId still pins on a plain name search for the reviewed name only", () => {
+  assert.equal(see({ filters: { key: "Test Testerson" } }, several, { c: expectCfg("5002") }).pinned, "5002");
+});
+test("total is read from the text copy when the structured copy has none", () => {
+  const s = { writes: 0, pinned: null };
+  consider("mcp__lofty__search_leads", nameSearch, text({ _metadata: { total: 2 }, leads: one }), { leads: one }, false, pinCfg(), s);
+  assert.equal(s.pinned, null);
+});
+test("leadIdOf trims, so a padded id compares like the plain one", () => assert.equal(leadIdOf({ leadId: " 7002 " }), "7002"));

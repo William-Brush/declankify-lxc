@@ -46,7 +46,7 @@ def written_lead_ids(applied) -> tuple[set[str], int]:
     return ids, no_id
 
 
-def report(derived: Path, config: Path) -> tuple[list[str], list[str], bool]:
+def report(derived: Path, config: Path, reviews: Path | None = None) -> tuple[list[str], list[str], bool]:
     cfg = load(config) if config.exists() else None
     cfg = cfg if isinstance(cfg, dict) else {}
     allowed = {str(x) for x in cfg.get("allowed_lead_ids") or []}
@@ -63,14 +63,19 @@ def report(derived: Path, config: Path) -> tuple[list[str], list[str], bool]:
         shown = "(no payload)" if not isinstance(payload, dict) else (name if name.lower() == TEST_LEAD_NAME else "OTHER NAME")
         ids, no_id = written_lead_ids(load(d / "applied.json"))
         outside = sorted(ids - allowed) if allowed else []        # with no fixed list there is nothing to be outside of
+        sent = load(reviews / "sent" / f"{d.name}.json") if reviews else None
+        chosen = str(sent.get("chosen_lead_id")) if isinstance(sent, dict) and sent.get("chosen_lead_id") else None   # the client chose one of several same-named leads (D14)
+        off_choice = sorted(ids - {chosen}) if chosen else []
         flags = []
+        if off_choice:
+            flags.append(f"WROTE OUTSIDE THE LEAD THE CLIENT CHOSE {off_choice}")
         if outside:
             flags.append(f"OUTSIDE ALLOWED {outside}")
         if no_id:
             flags.append(f"{no_id} write(s) with no lead id")
         if shown == "OTHER NAME":
             flags.append("memo is for someone other than the test lead")
-        lines.append(f"{d.name} | {shown} | wrote to: {sorted(ids) or '-'}" + (" | " + "; ".join(flags) if flags else ""))
+        lines.append(f"{d.name} | {shown} | wrote to: {sorted(ids) or '-'}" + (f" | client chose lead {chosen}" if chosen else "") + (" | " + "; ".join(flags) if flags else ""))
         problems += [f"{d.name}: {f}" for f in flags if not f.startswith("memo is for")]
     return lines, problems, bool(allowed)
 
@@ -81,7 +86,8 @@ def main(argv=None) -> int:
     ap.add_argument("--data-dir", default="/srv/declankify")
     ap.add_argument("--home-dir", default="/opt/declankify")
     a = ap.parse_args(argv)
-    lines, problems, allowed = report(Path(a.data_dir) / "derived" / a.client, Path(a.home_dir) / "clients" / f"{a.client}.json")
+    lines, problems, allowed = report(Path(a.data_dir) / "derived" / a.client, Path(a.home_dir) / "clients" / f"{a.client}.json",
+                                      Path(a.data_dir) / "reviews" / a.client)
     print("\n".join(lines))
     allowed_ok = "every write went to an allowed lead" if allowed else "every write named a lead id (no fixed list to compare with)"
     print("\nRESULT: " + ("PROBLEM, a write reached a lead that is not allowed, or had no lead id: " + str(len(problems)) if problems
