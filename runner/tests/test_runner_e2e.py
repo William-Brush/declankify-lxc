@@ -341,6 +341,24 @@ class E2E(unittest.TestCase):
         self.assertIn("not the lead this memo was confirmed for", blocked[0]["text"])  # the scripted wrong-lead note, refused by the pin
         leads = [json.loads(x) for x in (self.data / "reviews" / self.client / "leads.log.jsonl").read_text().splitlines()]
         self.assertEqual([(x["lead_id"], x["new"]) for x in leads], [("100001", True)])
+        self.check_usage_files()
+
+    def check_usage_files(self):
+        """Token and timing tracking reads Pi's JSON events; if a Pi release renames those fields the files would silently fill with nulls, so a real
+        run must produce real numbers (the mock model reports 100 prompt and 20 completion tokens per call)."""
+        for phase in ("extract", "apply"):
+            rec = json.loads(self.out(f"usage.{phase}.json").read_text())["runs"][-1]
+            calls = rec["calls"]
+            self.assertTrue(calls, phase)
+            for c in calls:
+                self.assertEqual((c["input"], c["output"], c["total"]), (100, 20, 120), (phase, c))
+                self.assertIsNotNone(c["model_s"], (phase, c))                   # durationMs on the assistant message
+                self.assertTrue(c["model"] and c["provider"], (phase, c))
+            self.assertEqual(rec["totals"]["output"], 20 * len(calls))
+            self.assertEqual(rec["totals"]["calls_without_usage"], 0)
+        apply = json.loads(self.out("usage.apply.json").read_text())["runs"][-1]
+        self.assertTrue(any(c["tools"] for c in apply["calls"]))                 # tool names come from the message content
+        self.assertGreater(apply["tool_s"], 0)                                   # tool_execution_end.durationMs
 
     def test_pin_mode_blocks_every_write_made_before_the_lead_was_confirmed(self):
         no_search = [{"text": json.dumps(EXTRACT_OK)},

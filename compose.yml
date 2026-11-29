@@ -140,8 +140,8 @@ services:
       context: .
       dockerfile: Dockerfile.pi
       args:
-        PI_VERSION: "${PI_VERSION:-1.6.0}"   # npm `latest` checked 2026-11-24
-    image: declankify/pi:${PI_VERSION:-1.6.0}
+        PI_VERSION: "${PI_VERSION:-1.7.0}"   # npm `latest` checked 2026-11-29; 1.6.0 before that
+    image: declankify/pi:${PI_VERSION:-1.7.0}
     user: "10001:10001"
     read_only: true
     cap_drop: [ALL]

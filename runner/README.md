@@ -96,7 +96,7 @@ python3 -I -m unittest discover -s runner/tests -p "test_*.py"                  
 PI_BIN=/path/to/pi python3 -I -m unittest discover -s runner/tests -p "test_runner_e2e.py" -v   # real Pi 1.6.x + mock model + mock Lofty, 11 tests (review then Send; pin mode; no write before a lead is confirmed)
 ```
 
-`PI_BIN` is any Pi 1.6.x executable (`npm install --prefix <empty dir> --ignore-scripts @earendil-works/pi-coding-agent@1.6.0`, then `<dir>/node_modules/.bin/pi`). These prove the plumbing. They do **not** prove the real model follows the skill, or that real Lofty accepts the calls.
+`PI_BIN` is any Pi 1.6.x or 1.7.x executable (`npm install --prefix <empty dir> --ignore-scripts @earendil-works/pi-coding-agent@1.7.0`, then `<dir>/node_modules/.bin/pi`). These prove the plumbing. They do **not** prove the real model follows the skill, or that real Lofty accepts the calls.
 
 ## Install on CT110 (each step is yours; nothing here has been run on the LXC)
 
@@ -118,7 +118,7 @@ Daily use: `--list`; the client's Send is applied by the next run or by `--push`
 
 ## What is known and what is not
 
-Verified here, 2026-11-27, with Pi 1.6.0 and mocks: `--thinking` becomes the right `reasoning_effort` (low, medium; `high` is mapped to `xhigh` because vLLM rejects `high`); only the named Lofty tools reach the model; the skill text arrives in the system prompt (Pi does not expand `/skill:` in non-interactive runs); the guard blocks other leads, `create`, `trash`, `send_message`, `confirm_token`, and any field outside the mapped ones (no tags, stage, owner or visibility on `update`); Pi sends the models.json key as `Authorization: Bearer`; the offsets are corrected; hold, approve, retry, backlog and re-run behave as described.
+Re-verified 2026-11-29 with Pi 1.7.0 (the same 13 end-to-end tests, plus a check that token and timing numbers are real). Verified here, 2026-11-27, with Pi 1.6.0 and mocks: `--thinking` becomes the right `reasoning_effort` (low, medium; `high` is mapped to `xhigh` because vLLM rejects `high`); only the named Lofty tools reach the model; the skill text arrives in the system prompt (Pi does not expand `/skill:` in non-interactive runs); the guard blocks other leads, `create`, `trash`, `send_message`, `confirm_token`, and any field outside the mapped ones (no tags, stage, owner or visibility on `update`); Pi sends the models.json key as `Authorization: Bearer`; the offsets are corrected; hold, approve, retry, backlog and re-run behave as described.
 
 Verified here, 2026-11-28, with Pi 1.6.0, a mock model and a mock Lofty (`test_review_then_send_applies_the_reviewed_payload_not_the_extracted_one`): a held memo, a name fixed to a spelling that is not in the transcript, an item changed and one deleted, Send; the apply model is shown only the reviewed payload (the deleted item never reaches it), `payload.json` stays as heard, Lofty has seen nothing before Send, and the guard still stands between the model and Lofty. With a fake agent (`runner/tests/test_push.py`): a stale hash, changed marks, no allowed lead, everything deleted, a Send that wrote nothing (back to the queue), every write refused, already applied, and one memo crashing without stopping the next. **Not verified:** the `declankify-send@` path unit under systemd, and any of it on CT110.
 
