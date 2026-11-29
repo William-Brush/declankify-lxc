@@ -7,10 +7,18 @@ Branch: `feature/contact-mode` (cut from `dev`). Status: DRAFT 2 (2026-11-29). D
 ## What happened (verified 2026-11-29, read-only on CT110)
 Memo `RR-20261129-1201-367149`: "His new phone number is 503 5550142." The payload was right (`lead.phonenumber: "503 5550142"`, word for word). The lead (Test Testerson) already had a phone. The apply run made no `update` call: it followed `lofty-mapping.md` ("Only fill what Lofty does not already hold. Never overwrite a value that is there."), skipped the phone, and wrote the note "Phone from memo: 503 5550142 (lead already has …)". So it was not a guard refusal (all six calls `isError: false`, `blocked_or_failed` empty) and not a bad payload; it was the skill's own rule. The review card showed the phone as a change the client could accept, and the digest row said "not sent". The client accepted a change that was never going to be made.
 
-The rule exists because Lofty's `phones` behaviour is unknown (does `update` set the whole list, or add to it?). No `update` call has ever run on real Lofty. **That is the first thing to find out, and the skill text cannot be finished until it is.**
+The rule existed because Lofty's `phones` behaviour was unknown (does `update` set the whole list, or add to it?). No `update` call had ever run on real Lofty. The probe below answered it.
+
+## Probe result (2026-11-29, Will's go; test lead only)
+Run through Pi with a one-off guard config for that lead (fixed id, only `update` of `phones`/`emails` and `add_note`), the runner's lock held so nothing else ran, the real guard config restored byte for byte afterwards (checked with `cmp`). Every call returned ok; the lead was read back after each write.
+- **`update` with `fields.phones` SETS THE WHOLE LIST.** `["<new>"]` left exactly `["<new>"]`: the old number was gone. `["<old>", "<new>"]` left both, in that order. `["<old>"]` put the original back.
+- **`fields.emails` behaves the same** (checked with a plus-address of the lead's own email, restored).
+- So **replace = send `[new]`** and **add = send the existing values plus the new one**, as this plan assumed. Replace wipes every number the lead has, which is why the audit note must list them all.
+- **Side effect found:** Lofty keeps a status per phone (`phoneStatuses`). The test lead's phone was `[3]` before; after any write to `phones`, **every number in the list gets status `[2]`**, including an unchanged old number sent back in an `add` list (`[2, 2]`), and it stayed `[2]` after the restore. I do not know what the codes mean, and nothing I did set it back. Everything else on the lead was identical before and after except `lastUpdateTime` and `phoneStatuses`.
+- Left behind: one note on the test lead (noteId 202388584) listing its contact details before the test. The phone is back to its original value, the email too. Files from the probe were removed from CT110.
 
 ## Order of work
-0. **Probe (needs Will's go, one write on the test lead):** one `update` with `fields.phones` on Test Testerson through Pi with a one-off guard config for that lead only, read the lead back, restore it. Then the same for `emails` with a plus-address of the lead's own email, restored. Settles replace-or-append for both before any skill text is written. Before the probe, record the lead's current phones and emails in a Lofty note on him.
+0. **Probe: DONE 2026-11-29** (see "Probe result"): `update` sets the whole `phones` / `emails` list; one side effect on phone status.
 1. Build on the branch with the flag off (below), tests offline.
 2. Opus reviews the build; merge to `dev`.
 3. Deploy as ONE unit with `contact_mode: false` (the runner imports `review.py`, so page and runner cannot ship apart anyway). Check nothing changed.
@@ -44,7 +52,7 @@ The skill's "never overwrite" rule becomes mode-aware, and the **order is fixed*
 5. Same for `emails`. A Lofty email may also be the lead's portal login, so the live test treats it with care.
 6. `SKILL.md` rule 2 ("nothing not in the transcript") gets a named exception: the apply step may quote values it read from Lofty in this one audit note. `sync-skill.sh` copies it; a `test_skill_schema`-style check asserts the exception text is present.
 
-*Assumption the probe settles (step 0):* that `update` sets the whole list. If it appends, replace cannot be done with `update`; the rule is then rewritten from what the probe shows (add = send only the new number; replace = not possible by this call, keep the note-only behaviour and say so on the card).
+*Verified by the probe (step 0):* `update` sets the whole list, so the rules above are the right ones. Open: every write to `phones` resets Lofty's status on each number in the list (3 to 2 on the test lead), including numbers the memo did not change.
 
 ### 5. The guard (the real safeguard, replacing draft 1's mismatch check)
 The guard already parses `search_leads` results in `consider()`. Extended:
