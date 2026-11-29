@@ -22,7 +22,7 @@ You look at each item and **accept it, edit it, or cancel it**. When you are rea
 - **Nothing in your CRM is changed until you press Run queued changes now.** Not when you finish recording, and not when the list appears. If you never press it, nothing is sent. (Before you decide, the system makes one read-only search for the lead's name, so it can tell you whether it was found. An administrator-only override for testing exists on our server; it cannot be triggered from your page.)
 - **You can change anything first.** A name that was heard wrong has its own "Wrong name?" fix. Anything you cancel is not sent.
 - **The sending step is given exactly what you approved.** If anything about a recording changes after you looked at it, the system stops and asks you to look again rather than sending something you did not see. The AI composes the wording of the note from your approved text; checking that wording in code is on our improvement list.
-- **It checks the name against your CRM before you decide.** The card tells you if it found the lead in Lofty, found none (for example a misheard name, or a new contact you have not added yet), or found more than one. When it finds one, it shows that lead's address, so you can see it is the right person. When it finds several leads with the same name, it lists them with their addresses (or "no address on file") and you tap the right one. It is a heads-up: the final check happens again when you press the button.
+- **It checks the name against your CRM before you decide.** The card tells you if it found the lead in Lofty, found none (for example a misheard name, or a new contact you have not added yet), or found more than one. When it finds one, it shows that lead's address, so you can see it is the right person. If you say only one name ("add a note to Testerson"), it looks for it as a first or a last name and shows the full name it found, and that recording will not change the lead's name. When it finds several leads with the same name, it lists them with their addresses (or "no address on file") and you tap the right one. It is a heads-up: the final check happens again when you press the button.
 - **You can see what was done.** The "Sent to Lofty" section lists every change by day and by lead.
 
 ## What it will and will not do in your CRM
@@ -59,10 +59,10 @@ It **cannot**, by design: create or delete leads, delete notes, tasks or any oth
 
 ## Where we are today, honestly
 
-- **Working today:** the recording-to-review flow, the review page, the name check, and sending approved notes and tasks, tested with a test lead in a live CRM.
-- **Being added:** choosing between leads with the same name by their address (built and tested; it goes live with the next update).
+- **Working today:** the recording-to-review flow, the review page (used on a real iPhone), the name check, and sending approved notes and tasks, tested with a test lead in a live CRM.
+- **Live, not yet seen in real use:** choosing between leads with the same name by their address (tested, but our test CRM has no two leads with the same name).
 - **Being improved:** how long a send takes when several recordings are sent at once (a few minutes for two today, because they are carried out one after another), and a way to take an item back after pressing the button.
-- **Still to complete before we handle your whole client list:** automatic backups and a retention policy for recordings and lists; a second sign-in factor on the page; testing the page on a real iPhone (so far it has been tested in desktop browser engines).
+- **Still to complete before we handle your whole client list:** automatic backups and a retention policy for recordings and lists; a second sign-in factor on the page.
 - **In normal operation:** a person (you) approves every change before it reaches your CRM.
 
 ## Questions you may have
