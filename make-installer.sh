@@ -10,7 +10,7 @@
 #
 # The installer unpacks to /opt/declankify (never touching an existing .env or pi/agent-* folder),
 # then runs bootstrap.sh with whatever arguments you gave it (--dry-run, --no-start, --skip-token ...).
-# Excluded from the archive: this script, create-lxc.sh (Proxmox host only), dist/, caches, any .env.
+# Excluded from the archive: this script, create-lxc.sh (Proxmox host only), dist/, .git (the history stays in the vault, never on the LXC), caches, any .env.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -30,7 +30,7 @@ if tar --version 2>/dev/null | grep -qi bsdtar; then
 fi
 tar "${TAR_EXTRA[@]+"${TAR_EXTRA[@]}"}" -C "$SRC" -czf "$WORK/bundle.tgz" \
   --exclude='./dist' --exclude='./make-installer.sh' --exclude='./HERMES-HANDOFF.md' --exclude='./HERMES-HANDOFF-2.md' --exclude='./create-lxc.sh' \
-  --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.venv' \
+  --exclude='./.git' --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.venv' \
   --exclude='.env' --exclude='*.env' --exclude='./pi/agent-*' \
   .
 
