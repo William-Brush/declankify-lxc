@@ -23,6 +23,6 @@ for d in "$DATA/buckets/$SLUG" "$DATA/derived/$SLUG" "$HERE/pi/agent-$SLUG"; do
 done
 [ -f "$HERE/pi/agent-$SLUG/lookup/lead-lookup.mjs" ] || { echo "lead-lookup.mjs is not in the agent home: run install-agent-home.sh $SLUG" >&2; exit 1; }
 cd "$HERE"
-docker rm -f "declankify-lookup-$MEMO" >/dev/null 2>&1 || true     # a container left by a killed runner would make this name fail forever
-AGENT_CLIENT="$SLUG" exec docker compose --profile agents run --rm -T --name "declankify-lookup-$MEMO" \
+docker rm -f "declankify-lookup-${SLUG}_${MEMO}" >/dev/null 2>&1 || true     # a container left by a killed runner would make this name fail forever
+AGENT_CLIENT="$SLUG" exec docker compose --profile agents run --rm -T --name "declankify-lookup-${SLUG}_${MEMO}" \
   --entrypoint node agent /home/pi/.pi/agent/lookup/lead-lookup.mjs "$MEMO" ${WHICH:+"$WHICH"} < /dev/null

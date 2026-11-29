@@ -20,9 +20,9 @@ cd "$HERE"
 # same name (a killed runner) is removed first, or the name would fail forever. Without the variable the container is anonymous, as before.
 NAME_ARGS=()
 if [ -n "${DECLANKIFY_CONTAINER:-}" ]; then
-  # declankify-agent-<this client>-<rest>: the client is part of the name, so one client's cleanup can never touch another's container
+  # declankify-agent-<this client>_<rest>: a slug has no `_`, so the first `_` ends it and one client's name can never be a prefix of another's
   case "$DECLANKIFY_CONTAINER" in
-    "declankify-agent-$SLUG-"?*) ;;
+    "declankify-agent-${SLUG}_"?*) ;;
     *) echo "bad DECLANKIFY_CONTAINER" >&2; exit 2 ;;
   esac
   case "${DECLANKIFY_CONTAINER#declankify-agent-}" in

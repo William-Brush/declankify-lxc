@@ -263,3 +263,28 @@ test("nameMatches and leadIdOf: the one rule", () => {
   assert.equal(leadIdOf({ leadId: 9007199254740993 }), null);
   assert.equal(leadIdOf({}), null);
 });
+
+// ---- the search must be for the reviewed name (a narrowing key would let the model choose among same-named leads) ----
+test("narrowing: a key that is not the reviewed name pins nothing, even when it returns one lead with that name", () => {
+  for (const key of ["john@example.test", "555-0100", "Test Testerson Oak Street", "Test", "Testerson", "Test Testerson Jr", "someone else", ""]) {
+    assert.equal(see({ filters: { key } }, one).pinned, null, JSON.stringify(key));
+  }
+});
+test("narrowing: case, spacing and Unicode form of the reviewed name still pin", () => {
+  assert.equal(see({ filters: { key: "  TEST   testerson " } }, one).pinned, "5001");
+  assert.equal(see({ filters: { key: "Test Testerson" } }, one).pinned, "5001");
+});
+test("narrowing: with only a first name reviewed the key is that first name", () => {
+  const c = { ...pinCfg(), leadName: { firstname: "Test", lastname: null } };
+  assert.equal(see({ filters: { key: "Test" } }, one, { c }).pinned, "5001");
+  assert.equal(see({ filters: { key: "Test Testerson" } }, one, { c }).pinned, null);
+});
+test("narrowing: expectLeadId still pins on a plain name search for the reviewed name only", () => {
+  assert.equal(see({ filters: { key: "Test Testerson" } }, several, { c: expectCfg("5002") }).pinned, "5002");
+});
+test("total is read from the text copy when the structured copy has none", () => {
+  const s = { writes: 0, pinned: null };
+  consider("mcp__lofty__search_leads", nameSearch, text({ _metadata: { total: 2 }, leads: one }), { leads: one }, false, pinCfg(), s);
+  assert.equal(s.pinned, null);
+});
+test("leadIdOf trims, so a padded id compares like the plain one", () => assert.equal(leadIdOf({ leadId: " 7002 " }), "7002"));

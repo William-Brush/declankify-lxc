@@ -24,7 +24,7 @@ import payload as P  # noqa: E402
 import run_memos as RM  # noqa: E402
 
 MEMO = "DEMO-20261128-1529-100030"
-NAME = f"declankify-agent-{D.CLIENT}-{MEMO}-apply"
+NAME = f"declankify-agent-{D.CLIENT}_{MEMO}-apply"
 
 
 def runner(**cfg):
@@ -77,6 +77,19 @@ class WhenTheRunTimesOut(unittest.TestCase):
         self.assertEqual(calls[1], ["docker", "rm", "-f", NAME])
         self.assertIn("its container was stopped", err)
 
+    def test_docker_rm_that_fails_is_not_reported_as_stopped(self):
+        r = runner()
+        r.run_name = NAME
+
+        def fake_run(args, **kw):
+            if args[0] == "docker":
+                return subprocess.CompletedProcess(args, 1, "", "no such container")
+            raise subprocess.TimeoutExpired(args, 1)
+        with mock.patch.object(RM.subprocess, "run", side_effect=fake_run):
+            _, _, err = r.run_agent([])
+        self.assertIn("could NOT be stopped", err)
+        self.assertNotIn("its container was stopped", err)
+
     def test_a_failed_removal_is_reported_not_raised(self):
         r = runner()
         r.run_name = NAME
@@ -112,17 +125,32 @@ class WhenTheRunTimesOut(unittest.TestCase):
 class TheLeftoverSweep(unittest.TestCase):
     def test_only_this_clients_run_containers_are_removed(self):
         calls = []
-        listing = "\n".join([f"declankify-agent-{D.CLIENT}-{MEMO}-apply", f"declankify-agent-{D.CLIENT}-{MEMO}-extract",
-                             "declankify-agent-run-abc123", "declankify-agent-other-X123456789-apply", f"declankify-agent-{D.CLIENT}-bad name-apply"])
+        listing = "\n".join([f"declankify-agent-{D.CLIENT}_{MEMO}-apply", f"declankify-agent-{D.CLIENT}_{MEMO}-extract",
+                             "declankify-agent-run-abc123", "declankify-agent-other_X123456789-apply", f"declankify-agent-{D.CLIENT}_bad name-apply"])
 
         def fake_run(args, **kw):
             calls.append(args)
             return subprocess.CompletedProcess(args, 0, listing if args[1] == "ps" else "", "")
         with mock.patch.object(RM.subprocess, "run", side_effect=fake_run):
             runner().sweep_containers()
-        self.assertIn(f"name=^declankify-agent-{D.CLIENT}-", calls[0])
+        self.assertIn(f"name=^declankify-agent-{D.CLIENT}_", calls[0])
         removed = [c[3] for c in calls[1:]]
-        self.assertEqual(removed, [f"declankify-agent-{D.CLIENT}-{MEMO}-apply", f"declankify-agent-{D.CLIENT}-{MEMO}-extract"])
+        self.assertEqual(removed, [f"declankify-agent-{D.CLIENT}_{MEMO}-apply", f"declankify-agent-{D.CLIENT}_{MEMO}-extract"])
+
+    def test_a_client_whose_name_starts_like_another_never_removes_the_others_live_container(self):
+        """Found by the Opus code review: `rosse` must not match a container of `rosse-realty`, which may be applying right now."""
+        calls = []
+        others = ["declankify-agent-rosse-realty_RR-20261128-1529-454132-apply", "declankify-agent-rosse-realty_RR-20261128-1529-454132-extract"]
+
+        def fake_run(args, **kw):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "\n".join(others) if args[1] == "ps" else "", "")
+        r = RM.Runner("rosse", {"agent_command": "/x", "agent_timeout_s": 3}, Path("/tmp"), Path("/tmp"), log=lambda *_: None)
+        with mock.patch.object(RM.subprocess, "run", side_effect=fake_run):
+            r.sweep_containers()
+        self.assertEqual([c for c in calls if c[1] == "rm"], [])
+        self.assertEqual(r.container_name("RR-20261128-1529-454132", "apply"), "declankify-agent-rosse_RR-20261128-1529-454132-apply")
+        self.assertFalse(RM.re.fullmatch(r"declankify-agent-rosse_[A-Za-z0-9_-]+-(extract|apply)", others[0]))
 
     def test_no_docker_is_not_an_error(self):
         with mock.patch.object(RM.subprocess, "run", side_effect=OSError("no docker")):
@@ -150,8 +178,24 @@ class ApplyRecordsIt(unittest.TestCase):
             self.assertEqual(names, [NAME])
             self.assertEqual(phase, "apply_failed")
             st = json.loads((root / "derived" / D.CLIENT / MEMO / "state.json").read_text())
-            self.assertIn("timed out and was stopped", st["error"])
+            self.assertIn("timed out", st["error"])
             self.assertIn("before --retry", st["error"])
+
+
+class ApplyChecksTheChosenIdFirst(unittest.TestCase):
+    def test_a_bad_id_leaves_the_phase_alone_and_the_agent_unrun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = D._fresh(Path(tmp))
+            (root / "pi" / f"agent-{D.CLIENT}").mkdir(parents=True)
+            payload = D.payload(D.lead("Test", "Testerson"), [], None, [D.reminder("2026-12-04T09:00:00-08:00", "Call Test", "call him")])
+            D.write_memo(root, MEMO, "2026-11-28T23:29:40+00:00", {"phase": "held", "apply_mode": "hold"}, payload, [])
+            ran = []
+            r = RM.Runner(D.CLIENT, {"apply_mode": "hold"}, root, root, agent=lambda a: ran.append(a) or (0, "", ""), log=lambda *_: None)
+            ctx = P.context_for(MEMO, {"received_at": "2026-11-28T23:29:40+00:00"}, "America/Los_Angeles", "09:00")
+            with self.assertRaises(ValueError):
+                r.apply(MEMO, root / "derived" / D.CLIENT / MEMO, ctx, payload, "7002; x")
+            self.assertEqual(json.loads((root / "derived" / D.CLIENT / MEMO / "state.json").read_text())["phase"], "held")
+            self.assertEqual(ran, [])
 
 
 class TheScript(unittest.TestCase):
@@ -190,14 +234,21 @@ class TheScript(unittest.TestCase):
         self.assertEqual(lines[0], f"rm -f {NAME}")
         self.assertEqual(lines[1], f"compose --profile agents run --rm -T --name {NAME} agent -p hi")
 
+    def test_a_slug_that_starts_with_the_clients_name_is_not_accepted_for_it(self):
+        """`demo` must not be able to start or remove a container named for `demo-realty`."""
+        p, lines = self.run_script(DECLANKIFY_CONTAINER=f"declankify-agent-demo-realty_{MEMO}-apply")
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(lines, [])
+
     def test_without_a_name_nothing_changes(self):
         p, lines = self.run_script()
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(lines, ["compose --profile agents run --rm -T agent -p hi"])
 
     def test_a_bad_name_is_refused_before_docker_runs(self):
-        for bad in ("evil", "declankify-agent-", "declankify-agent-demo-", "declankify-agent-demo", "declankify-agent-other-" + MEMO + "-apply",
-                    "declankify-agent-demo-a b", "declankify-agent-demo-a;rm", "declankify-agent-demo-$(id)", "x-declankify-agent-demo-a"):
+        for bad in ("evil", "declankify-agent-", "declankify-agent-demo_", "declankify-agent-demo", "declankify-agent-other_" + MEMO + "-apply",
+                    "declankify-agent-demo-" + MEMO + "-apply",             # a hyphen after the slug is not the separator (demo-realty would pass for demo)
+                    "declankify-agent-demo_a b", "declankify-agent-demo_a;rm", "declankify-agent-demo_$(id)", "x-declankify-agent-demo_a"):
             if self.log.exists():
                 self.log.unlink()
             p, lines = self.run_script(DECLANKIFY_CONTAINER=bad)

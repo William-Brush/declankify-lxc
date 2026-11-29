@@ -310,12 +310,19 @@ class E2E(unittest.TestCase):
                                   {"name": "mcp__lofty__manage_leads", "arguments": {"action": "add_note", "lead_id": "100001", "fields": {"content": "y", "isPin": False}}}]},
                   {"text": json.dumps({"memo_id": MEMO_ID, "lead_id": None, "result": "nothing_applied"})}]
         self.start_mocks(forged, duplicate=True)
-        cfg = self.config(allowed_lead_ids=[], lead_lookup=False)
+        cfg = self.config(allowed_lead_ids=[])          # lookup left on: its script is absent here, so the check after the refusal comes back `unavailable`
         self.reviewed_and_sent(cfg, before_send=lambda store: self.two_same_named(store, chosen_id="100009"))
         self.run_cli(cfg, "--push")
         self.assertEqual([c for c in self.lofty_calls() if c["tool"].startswith("manage_")], [])      # nothing reached Lofty
         self.assertEqual(self.state()["phase"], "held")                                              # back in the queue, not "sent"
         self.assertEqual(self.state()["push_error"], R.pick_message())
+        applied = json.loads(self.out("applied.json").read_text())
+        self.assertTrue(applied and all("no lead has been confirmed" in c["text"] for c in applied if c["isError"]))   # the REAL guard's words, which the runner keys on
+        import review as RV
+        mv = RV.Store(self.client, self.data, self.home).load_memo(MEMO_ID)
+        self.assertIsNone(mv.lead_pick)                                                              # the new check voided the pick: the card asks again
+        log = [json.loads(x) for x in (self.data / "reviews" / self.client / "push.log.jsonl").read_text().splitlines()]
+        self.assertEqual(log[-1]["result"], "returned")
 
     def test_pin_mode_writes_only_to_the_lead_the_name_search_found(self):
         """No fixed lead list (D8): the guard pins the one lead a name search returns exactly once, on the REAL Pi 1.6 tool_result hook."""

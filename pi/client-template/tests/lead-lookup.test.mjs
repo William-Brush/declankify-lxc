@@ -334,3 +334,10 @@ test("command line: one JSON line with exactly three keys, whatever goes wrong",
     assert.deepEqual(Object.keys(o).sort(), ["n", "searched", "status"]);
   }
 });
+
+test("a total that is present but not a whole number is unavailable, never a false not_found", async () => {
+  for (const rawText of [{ _metadata: { total: null }, leads: [lead("Test", "Testerson")] }, { _metadata: { total: "1" }, leads: [lead("Test", "Testerson")] }, { _metadata: { total: -1 }, leads: [] }]) {
+    const { result } = await run({ rawText }, payload("Test", "Testerson"));
+    assert.equal(result.status, "unavailable", JSON.stringify(rawText));
+  }
+});

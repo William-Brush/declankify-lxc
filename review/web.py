@@ -460,7 +460,9 @@ def render_pick(mv: R.MemoView, day: date) -> str:
         f'<button class="pick-btn"><span class="pick-name">{esc(nice_name(" ".join(x for x in (c.get("firstname"), c.get("lastname")) if x) or "(no name)"))}</span>'
         f'<span class="pick-addr">{esc(c["address"]) if c["address"] else "No address on file"}</span></button></form></li>'
         for i, c in enumerate(lc["candidates"]))
-    return f'<ul class="pick-list" aria-label="Which lead is this?">{items}</ul>'
+    named = lc.get("named") or 0
+    more = (f'<p class="rec-hint">Showing {len(lc["candidates"])} of {named} leads with this name.</p>' if named > len(lc["candidates"]) else "")
+    return f'<ul class="pick-list" aria-label="Which lead is this?">{items}</ul>{more}'
 
 
 def render_name_fix(mv: R.MemoView, day: date) -> str:

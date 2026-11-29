@@ -194,24 +194,26 @@ class Runner:
             stopped = ""
             if name:
                 try:
-                    subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30, check=False)
-                    stopped = "its container was stopped; "
+                    rm = subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30, check=False)
+                    stopped = ("its container was stopped; " if rm.returncode == 0
+                               else "its container could NOT be stopped (check docker ps); ")
                 except (OSError, subprocess.SubprocessError):
                     stopped = "its container could NOT be stopped (check docker ps); "
             return 124, text(exc.stdout), f"agent run exceeded {self.cfg['agent_timeout_s']} s; {stopped}" + text(exc.stderr)[-200:]
 
     def container_name(self, memo_id: str, phase: str) -> str:
-        """declankify-agent-<client>-<memo>-<phase>: the client is in it because runner locks are per client, so two clients can run at once and
-        a shared memo id must never let one client's cleanup remove another's container."""
-        return f"declankify-agent-{self.client}-{memo_id}-{phase}"
+        """declankify-agent-<client>_<memo>-<phase>: the client is in it because runner locks are per client, so two clients can run at once and
+        one client's cleanup must never remove another's container. A client slug has no `_` (letters, digits, `-`), so the first `_` ends the
+        slug unambiguously: `rosse` can never match a container of `rosse-realty`."""
+        return f"declankify-agent-{self.client}_{memo_id}-{phase}"
 
     def sweep_containers(self) -> None:
         """Under the runner lock, remove agent containers of THIS client that an earlier runner left behind (killed by systemd, say): an orphan
         could keep writing to Lofty. Only names this runner makes are touched. Never raises."""
         try:
-            p = subprocess.run(["docker", "ps", "-a", "--filter", f"name=^declankify-agent-{self.client}-", "--format", "{{.Names}}"],
+            p = subprocess.run(["docker", "ps", "-a", "--filter", f"name=^declankify-agent-{self.client}_", "--format", "{{.Names}}"],
                                capture_output=True, text=True, timeout=30, check=False)
-            mine = re.compile(rf"declankify-agent-{re.escape(self.client)}-[A-Za-z0-9_-]+-(extract|apply)")
+            mine = re.compile(rf"declankify-agent-{re.escape(self.client)}_[A-Za-z0-9_-]+-(extract|apply)")
             for name in (p.stdout or "").split():
                 if mine.fullmatch(name):
                     subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30, check=False)
@@ -247,7 +249,7 @@ class Runner:
             return p.returncode, p.stdout, p.stderr
         except subprocess.TimeoutExpired:
             try:   # killing the docker client leaves the container running: remove it by its name
-                subprocess.run(["docker", "rm", "-f", f"declankify-lookup-{memo_id}"], capture_output=True, timeout=20, check=False)
+                subprocess.run(["docker", "rm", "-f", f"declankify-lookup-{self.client}_{memo_id}"], capture_output=True, timeout=20, check=False)
             except (OSError, subprocess.SubprocessError):
                 pass
             return 124, "", f"lookup exceeded {self.cfg['lookup_timeout_s']} s"
@@ -477,9 +479,9 @@ class Runner:
         os.chmod(path, 0o644)
 
     def apply(self, memo_id: str, out: Path, ctx: P.Context, payload: dict, chosen_lead_id: str | None = None) -> str:
-        self.set_state(out, phase="applying")
         if chosen_lead_id is not None and not re.fullmatch(r"[0-9]{1,16}", str(chosen_lead_id)):
-            raise ValueError("chosen lead id is not a lead id")        # never reaches the guard file or the prompt
+            raise ValueError("chosen lead id is not a lead id")        # never reaches the guard file or the prompt; checked before the phase changes
+        self.set_state(out, phase="applying")
         self.write_guard(payload.get("lead"), chosen_lead_id)
         srv = self.cfg["mcp_server"]
         tools = ",".join(f"mcp__{srv}__{t}" for t in READ_TOOLS + list(WRITE_TOOLS))
@@ -515,7 +517,7 @@ class Runner:
                    and any("already applied" in str(x).lower()
                            for x in list(report.get("blocked_or_failed") or []) + list(report.get("skipped") or [])))
         self.set_state(out, phase=phase, writes_ok=len(ok), writes_failed=len(writes) - len(ok), already_applied=already,
-                       error=((f"agent run timed out and was stopped: check the lead in Lofty before --retry ({stderr.strip()[-200:]})" if self.timed_out
+                       error=((f"agent run timed out: check the lead in Lofty before --retry ({stderr.strip()[-200:]})" if self.timed_out
                                else f"agent run failed (exit {rc}, stop {stop}): {stderr.strip()[-300:]}") if failed else None))
         if ok:
             self.log_lead(memo_id, report, ok)

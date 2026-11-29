@@ -453,6 +453,8 @@ class Store:
             if not (isinstance(cid, str) and re.fullmatch(r"[0-9]{1,16}", cid) and isinstance(fn, str) and isinstance(ln, str)
                     and len(fn) <= 60 and len(ln) <= 60 and (ad is None or (isinstance(ad, str) and 0 < len(ad) <= 260))):
                 return []
+            if any(unicodedata.category(ch) in ("Cf", "Cc", "Zl", "Zp") for ch in fn + ln + (ad or "")):
+                return []
             out.append({"id": cid, "firstname": fn, "lastname": ln, "address": ad})
         return out
 

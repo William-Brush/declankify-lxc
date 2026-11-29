@@ -15,7 +15,7 @@ Send every lead id as a **string**, for example `"100001"`. Lofty ids are 64-bit
 
 ## Order of work
 
-1. **Find the lead.** `search_leads` with `filters: {key: "<firstname> <lastname>"}` (free text; with one name only, search that name). Pass **only** `filters.key`: any other argument (`limit`, `sort`, `cursor`, `scope`, a second filter) stops the guard from confirming the lead, and every write is then refused. If the tool's schema names the free-text filter differently, use its name.
+1. **Find the lead.** `search_leads` with `filters: {key: "<firstname> <lastname>"}` (free text; with one name only, search that name). Pass **only** `filters.key`, and make the key exactly the payload's first name and last name with one space between them (with one name only, that name): no email, phone, street or title. Any other argument (`limit`, `sort`, `cursor`, `scope`, a second filter) or any other key stops the guard from confirming the lead, and every write is then refused. If the tool's schema names the free-text filter differently, use its name.
    - If the run's first message has a line `CONFIRMED LEAD ID: <id>`, the client chose that lead on the review page from several with this name. Search by name exactly as above anyway. If the result contains a lead whose `leadId` is that id, use that id and no other, even when the result holds several leads. If it is not in the result, **stop and write nothing**: report `no unique lead match` and say the chosen lead was not found.
    - Otherwise, exactly one match: use its `leadId`.
    - None, or more than one: **stop. Write nothing.** Report `no unique lead match`, with the name searched and how many leads came back. Never create a lead.

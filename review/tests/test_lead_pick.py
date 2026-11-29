@@ -100,6 +100,17 @@ class WhatTheCardShows(PickBase):
         self.check(candidates=TWO, n=5, named=2)
         self.assertIn("3 more came back with other names", visible(self.card()))
 
+    def test_when_more_leads_have_the_name_than_the_card_can_list_it_says_how_many(self):
+        self.check(candidates=TWO, n=14, named=14)
+        self.assertIn("Showing 2 of 14 leads with this name.", visible(self.card()))
+        self.check(candidates=TWO, n=2, named=2)
+        self.assertNotIn("Showing", visible(self.card()))
+
+    def test_candidates_with_format_or_control_characters_are_dropped_whole(self):
+        for bad in ("12 Oak \u202eLane", "Al\u200bbany", "line\nbreak", "sep\u2028x"):
+            self.check(candidates=[cand(1, address=bad), cand(2)])
+            self.assertNotIn("pickform", self.card(), bad)
+
     def test_several_with_nothing_to_choose_keeps_the_old_wording(self):
         self.check(candidates=[], n=3, named=0)
         v = visible(self.card())

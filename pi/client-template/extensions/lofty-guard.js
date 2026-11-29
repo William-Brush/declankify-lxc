@@ -106,35 +106,38 @@ export function leadIdOf(lead) {
   const id = lead?.leadId ?? lead?.id;
   if (typeof id === "number" && !Number.isSafeInteger(id)) return null;
   if ((typeof id !== "string" && typeof id !== "number") || !String(id).trim()) return null;
-  return String(id);
+  return String(id).trim();
 }
 
 // Pin mode: look at a finished tool call and, if it was a plain name search that found the reviewed lead, pin that lead.
 // Never pins from a search by id or any other argument, from an error, from a result that is not one lead (or, with a total, not
-// exactly one), or from a lead whose name differs; the first pin stands. With cfg.expectLeadId the lead may be one of several, but only
+// exactly one), from a search whose key is not the reviewed name, or from a lead whose name differs; the first pin stands. With cfg.expectLeadId the lead may be one of several, but only
 // the chosen id with the reviewed name.
 export function consider(toolName, input, content, structured, isError, cfg, state) {
   if (!cfg || cfg.allowedLeadIds.length || state.pinned || isError) return;
   if (toolName !== PREFIX + "search_leads") return;
   if (!isNameSearch(input)) return;
-  let body = structured && typeof structured === "object" && Array.isArray(structured.leads) ? structured : null;
-  if (!body) {
-    try {
-      const text = (Array.isArray(content) ? content : []).filter((b) => b && b.type === "text").map((b) => b.text).join("");
-      body = JSON.parse(text);
-    } catch {
-      return;
-    }
+  let textBody = null;
+  try {
+    const text = (Array.isArray(content) ? content : []).filter((b) => b && b.type === "text").map((b) => b.text).join("");
+    textBody = JSON.parse(text);
+  } catch {
+    textBody = null;
   }
+  const body = structured && typeof structured === "object" && Array.isArray(structured.leads) ? structured : textBody;
   const leads = body?.leads;
   if (!Array.isArray(leads)) return;
+  const meta = body?._metadata ?? textBody?._metadata;     // Lofty's own count may sit in either copy of the result
   if (cfg.expectLeadId) {
     const hit = leads.filter((l) => nameMatches(l, cfg.leadName) && leadIdOf(l) === cfg.expectLeadId);
     if (hit.length === 1) state.pinned = cfg.expectLeadId;
     return;
   }
+  // The search must be FOR the reviewed name. A free-text key can be anything (an email, a phone number, "John Smith Oak St"): a model that
+  // narrows the search that way could get one of several same-named leads back alone, and would have chosen the lead itself.
+  if (norm(input.filters.key) !== norm([cfg.leadName?.firstname, cfg.leadName?.lastname].filter((v) => norm(v)).join(" "))) return;
   if (leads.length !== 1) return;
-  const total = body?._metadata?.total;                   // Lofty's own count of matches (the page holds at most `limit`): if it is there it must say one
+  const total = meta?.total;                              // Lofty's own count of matches (the page holds at most `limit`): if it is there it must say one
   if (total !== undefined && total !== 1) return;
   if (!nameMatches(leads[0], cfg.leadName)) return;
   const id = leadIdOf(leads[0]);

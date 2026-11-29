@@ -200,7 +200,7 @@ class TheTimeLimit(unittest.TestCase):
             rc, out, err = self.runner().run_lookup(MEMO)
         self.assertEqual(rc, 124)
         self.assertEqual(calls[0], ["/nonexistent/lookup-batch.sh", D.CLIENT, MEMO])
-        self.assertEqual(calls[1], ["docker", "rm", "-f", f"declankify-lookup-{MEMO}"])
+        self.assertEqual(calls[1], ["docker", "rm", "-f", f"declankify-lookup-{D.CLIENT}_{MEMO}"])
 
     def test_a_missing_script_is_a_failure_not_a_crash(self):
         rc, out, err = self.runner().run_lookup(MEMO)

@@ -208,8 +208,12 @@ function parsed(result) {
     }
   }
   if (!body || !Array.isArray(body.leads)) return null;
-  const t = body._metadata?.total;
-  return { leads: body.leads, total: Number.isInteger(t) && t >= 0 ? t : null };
+  const meta = body._metadata;
+  if (meta && typeof meta === "object" && "total" in meta) {     // a total that is there but not a whole number: do not guess (the guard would refuse it too)
+    if (!Number.isInteger(meta.total) || meta.total < 0) return null;
+    return { leads: body.leads, total: meta.total };
+  }
+  return { leads: body.leads, total: null };
 }
 
 // result: the tools/call result. Returns {status, n, ...}; "matched" only if the guard's own rule pins a lead. `n` is the total number
