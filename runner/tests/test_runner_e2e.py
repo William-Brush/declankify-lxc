@@ -81,12 +81,12 @@ class E2E(unittest.TestCase):
             p.wait(timeout=5)
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def start_mocks(self, script, duplicate=False):
+    def start_mocks(self, script, duplicate=False, lofty_args=()):
         (self.root / "script.json").write_text(json.dumps(script))
         self.procs.append(subprocess.Popen([sys.executable, "-I", str(HERE / "mock_openai.py"), "--port", str(self.model_port),
                                             "--script", str(self.root / "script.json"), "--log", str(self.req_log)], stderr=subprocess.DEVNULL))
         self.procs.append(subprocess.Popen([sys.executable, "-I", str(HERE / "mock_lofty_mcp.py"), "--port", str(self.lofty_port),
-                                            "--log", str(self.mcp_log)] + (["--duplicate"] if duplicate else []), stderr=subprocess.DEVNULL))
+                                            "--log", str(self.mcp_log)] + (["--duplicate"] if duplicate else []) + list(lofty_args), stderr=subprocess.DEVNULL))
         time.sleep(1.0)
 
     def add_memo(self, memo_id=MEMO_ID, transcript=TRANSCRIPT, received=None):
@@ -255,7 +255,7 @@ class E2E(unittest.TestCase):
         """Hold, accept every item, Send: the state a memo is in when the runner is asked to push it. `before_send(store)` may add marks first."""
         self.run_cli(cfg, "--init")
         time.sleep(1.1)
-        self.add_memo()
+        self.add_memo(transcript=getattr(self, "transcript", TRANSCRIPT))
         self.run_cli(cfg)
         self.assertEqual(self.state()["phase"], "held")
         import review as RV
@@ -434,6 +434,113 @@ class E2E(unittest.TestCase):
         self.run_cli(cfg)
         self.assertEqual(self.requests(), [])
         self.assertFalse(self.out("state.json").exists())
+
+
+    # ---- contact mode: replace or add a phone number (docs/contact-mode-plan.md) -------------------------------------------------
+    CONTACT_TRANSCRIPT = "Just spoke with Test Lead. His new phone number is 503 5550142."
+    CONTACT_EXTRACT = {"lead": {"firstname": "Test", "lastname": "Lead", "address": None, "phonenumber": "503 5550142", "email": None},
+                       "properties": [], "notes": None, "reminders": [], "review_notes": []}
+    AUDIT = f"Contact changed from 9712582088 to 5035550142. [contact-change {MEMO_ID}]"
+    READ_LEAD = {"tool_calls": [{"name": "mcp__lofty__search_leads", "arguments": {"ids": ["100001"]}}]}
+    REPORT = {"text": json.dumps({"memo_id": MEMO_ID, "lead_id": "100001", "result": "applied"})}
+
+    def note_step(self, content):
+        return {"tool_calls": [{"name": "mcp__lofty__manage_leads", "arguments": {"action": "add_note", "lead_id": "100001", "fields": {"content": content, "isPin": False}}}]}
+
+    def update_step(self, phones):
+        return {"tool_calls": [{"name": "mcp__lofty__manage_leads", "arguments": {"action": "update", "ids": ["100001"], "fields": {"phones": phones}}}]}
+
+    def contact_run(self, steps, contact_mode=True, before_send=None, lofty_args=("--phones", "100001=9712582088"), transcript=None, extract=None):
+        self.transcript = transcript or self.CONTACT_TRANSCRIPT
+        self.start_mocks([{"text": json.dumps(extract or self.CONTACT_EXTRACT)}] + steps, lofty_args=lofty_args)
+        cfg = self.config(**({"contact_mode": True} if contact_mode else {}))
+        self.reviewed_and_sent(cfg, before_send)
+        self.assertEqual(self.run_cli(cfg, "--push"), 0)
+        return json.loads((self.home / "pi" / f"agent-{self.client}" / "lofty-guard.json").read_text())
+
+    def test_contact_replace_writes_the_audit_note_first_and_then_only_the_new_number(self):
+        guard = self.contact_run([self.READ_LEAD, self.note_step(self.AUDIT), self.update_step(["5035550142"]), self.REPORT])
+        self.assertEqual(guard["contact"], {"memoId": MEMO_ID, "phone": {"mode": "replace", "value": "503 5550142"}})
+        self.assertEqual(self.state()["phase"], "applied")
+        self.assertEqual((self.state()["writes_ok"], self.state()["writes_failed"]), (2, 0))
+        calls = self.lofty_calls()
+        self.assertEqual([(c["tool"], c["arguments"].get("action")) for c in calls], [("search_leads", None), ("manage_leads", "add_note"), ("manage_leads", "update")])
+        self.assertEqual(calls[2]["arguments"]["fields"]["phones"], ["5035550142"])
+        self.assertEqual(json.loads(self.out("payload.apply.json").read_text())["lead"]["phone_mode"], "replace")
+        self.assertIn("CONTACT UPDATES: on", json.dumps(self.requests()[1]["messages"][-1]["content"]))
+        self.assertIn("| sent |", [l for l in self.out("digest.md").read_text().splitlines() if l.startswith("| Lead details")][0])
+
+    def test_contact_replace_without_the_audit_note_is_refused_by_the_guard_and_the_number_is_not_touched(self):
+        self.contact_run([self.READ_LEAD, self.update_step(["5035550142"]), self.REPORT])
+        self.assertEqual([c["tool"] for c in self.lofty_calls()], ["search_leads"])        # the update never reached Lofty
+        refused = [c for c in json.loads(self.out("applied.json").read_text()) if c["isError"]]
+        self.assertEqual(len(refused), 1)
+        self.assertIn("first write a note that contains the tag", refused[0]["text"])
+        self.assertEqual(self.state()["phase"], "apply_failed")                             # every write refused: needs a person
+        self.assertIn("BLOCKED/FAILED", self.out("digest.md").read_text())
+
+    def test_contact_add_sends_the_numbers_he_has_plus_the_new_one(self):
+        def choose_add(store):
+            store.add_mark(f"{MEMO_ID}:lead:0", "change", {"phone_mode": "add"})
+        guard = self.contact_run([self.READ_LEAD, self.update_step(["9712582088", "5035550142"]), self.REPORT], before_send=choose_add)
+        self.assertEqual(guard["contact"]["phone"]["mode"], "add")
+        self.assertEqual(json.loads(self.out("payload.apply.json").read_text())["lead"]["phone_mode"], "add")
+        self.assertEqual(self.state()["phase"], "applied")
+        self.assertEqual(self.lofty_calls()[-1]["arguments"]["fields"]["phones"], ["9712582088", "5035550142"])
+
+    def test_contact_add_that_would_drop_the_old_number_is_refused(self):
+        def choose_add(store):
+            store.add_mark(f"{MEMO_ID}:lead:0", "change", {"phone_mode": "add"})
+        self.contact_run([self.READ_LEAD, self.update_step(["5035550142"]), self.REPORT], before_send=choose_add)
+        self.assertEqual([c["tool"] for c in self.lofty_calls()], ["search_leads"])
+        refused = [c for c in json.loads(self.out("applied.json").read_text()) if c["isError"]]
+        self.assertIn("adding a phone number", refused[0]["text"])
+
+    def test_contact_mode_off_changes_nothing_for_the_run(self):
+        """The default. The apply run is shown no choice and no `CONTACT UPDATES` line, the guard has no contact section, the old rule applies."""
+        guard = self.contact_run([self.READ_LEAD, self.note_step(f"Phone from memo: 503 5550142 (lead already has 9712582088). [memo {MEMO_ID}]"), self.REPORT],
+                                 contact_mode=False)
+        self.assertNotIn("contact", guard)
+        self.assertNotIn("phone_mode", json.loads(self.out("payload.apply.json").read_text())["lead"])
+        self.assertNotIn("CONTACT UPDATES", json.dumps(self.requests()[1]["messages"][-1]))      # the run's own message (the skill text names the line, so only the last message is checked)
+        self.assertEqual(self.state()["phase"], "applied")
+        self.assertIn("in note: sent", self.out("digest.md").read_text())              # the number is in the note, and the digest says so (it used to say "not sent")
+
+
+    def test_contact_replace_on_a_lead_with_no_number_needs_no_note(self):
+        self.contact_run([self.READ_LEAD, self.update_step(["5035550142"]), self.REPORT], lofty_args=())
+        self.assertEqual(self.state()["phase"], "applied")
+        self.assertEqual([(c["tool"], c["arguments"].get("action")) for c in self.lofty_calls()], [("search_leads", None), ("manage_leads", "update")])
+
+    def test_contact_a_number_the_lead_already_has_is_skipped_and_the_digest_says_it_is_in_lofty(self):
+        report = {"text": json.dumps({"memo_id": MEMO_ID, "lead_id": "100001", "result": "nothing_applied", "skipped": ["phone: already on the lead"]})}
+        self.contact_run([self.READ_LEAD, report], lofty_args=("--phones", "100001=+1 (503) 555-0142"))
+        self.assertEqual([c["tool"] for c in self.lofty_calls()], ["search_leads"])                  # nothing written
+        row = [l for l in self.out("digest.md").read_text().splitlines() if l.startswith("| Lead details")][0]
+        self.assertIn("already in Lofty (earlier run)", row)                                          # from the run's own read of the lead, not the model's say-so
+        applied = json.loads(self.out("applied.json").read_text())
+        self.assertEqual(applied[0]["read_contact"], {"phones": ["+1 (503) 555-0142"], "emails": []})
+
+    def test_contact_replace_an_email_writes_the_note_then_the_whole_email_list(self):
+        extract = {**self.CONTACT_EXTRACT, "lead": {**self.CONTACT_EXTRACT["lead"], "phonenumber": None, "email": "new@example.test"}}
+        note = self.note_step(f"Contact changed from old@example.test to new@example.test. [contact-change {MEMO_ID}]")
+        upd = {"tool_calls": [{"name": "mcp__lofty__manage_leads", "arguments": {"action": "update", "ids": ["100001"], "fields": {"emails": ["new@example.test"]}}}]}
+        guard = self.contact_run([self.READ_LEAD, note, upd, self.REPORT], lofty_args=("--emails", "100001=old@example.test"),
+                                 transcript="Just spoke with Test Lead. His email is new@example.test.", extract=extract)
+        self.assertEqual(guard["contact"], {"memoId": MEMO_ID, "email": {"mode": "replace", "value": "new@example.test"}})
+        self.assertEqual(self.state()["phase"], "applied")
+        self.assertEqual(self.lofty_calls()[-1]["arguments"]["fields"]["emails"], ["new@example.test"])
+
+    def test_contact_a_note_and_the_update_in_one_model_turn_is_refused_safely_and_the_retry_works(self):
+        both = {"tool_calls": [self.note_step(self.AUDIT)["tool_calls"][0], self.update_step(["5035550142"])["tool_calls"][0]]}
+        self.contact_run([self.READ_LEAD, both, self.update_step(["5035550142"]), self.REPORT])
+        applied = json.loads(self.out("applied.json").read_text())
+        refused = [c for c in applied if c["isError"]]
+        self.assertEqual(len(refused), 1)                                                            # the update decided before the note had an answer
+        self.assertIn("first write a note", refused[0]["text"])
+        self.assertEqual([(c["tool"], c["arguments"].get("action")) for c in self.lofty_calls()],
+                         [("search_leads", None), ("manage_leads", "add_note"), ("manage_leads", "update")])
+        self.assertEqual(self.state()["phase"], "applied")
 
 
 if __name__ == "__main__":

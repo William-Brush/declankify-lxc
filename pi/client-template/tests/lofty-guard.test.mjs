@@ -1,7 +1,7 @@
 // node --test pi/client-template/tests/lofty-guard.test.mjs   (Node 22+, no dependencies)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decide, leadIdsIn, consider, loadConfig, isNameSearch, nameMatches, leadIdOf, singleName } from "../extensions/lofty-guard.js";
+import { decide, leadIdsIn, consider, observe, loadConfig, isNameSearch, nameMatches, leadIdOf, singleName } from "../extensions/lofty-guard.js";
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -318,4 +318,244 @@ test("two names, or a fixed list: name fields stay allowed as before", () => {
   assert.equal(singleName(pinCfg()), false);
   assert.equal(singleName(cfg()), false);
   assert.equal(run("manage_leads", { action: "update", lead_id: "100001", fields: { firstName: "A" } }), null);
+});
+
+
+// ---- contact rules: replace or add a phone number or email (docs/contact-mode-plan.md; Lofty's `update` sets the WHOLE list) ----
+const MEMO = "RR-20261129-1201-367149";
+const ccfg = (contact) => ({ ...cfg(), maxWritesPerRun: 10, contact: { memoId: MEMO, ...contact } });
+const readLead = (s, id, phones, emails) => observe("mcp__lofty__search_leads", { ids: [id] },
+  [{ type: "text", text: JSON.stringify({ results: [{ id, ok: true, data: { lead: { leadId: Number(id), firstName: "Test", lastName: "Testerson", phones, emails } } }] }) }], undefined, false, s);
+const upd = (fields, id = "100001") => ({ action: "update", ids: [id], fields });
+const SAVED = [{ type: "text", text: JSON.stringify({ noteId: 202388584 }) }];       // Lofty's own answer to a saved note
+const wrote = (s, content, id = "100001", answer = SAVED) => observe("mcp__lofty__manage_leads", { action: "add_note", lead_id: id, fields: { content, isPin: false } }, answer, undefined, false, s);
+const U = (input, c, s) => decide("mcp__lofty__manage_leads", input, c, s);
+
+test("contact: a config with a bad contact section fails closed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-"));
+  const write = (contact) => { const f = join(dir, "g.json"); writeFileSync(f, JSON.stringify({ ...cfg(), contact })); return loadConfig(f); };
+  assert.equal(write({ memoId: MEMO, phone: { mode: "replace", value: "503 5550142" } }).contact.phone.mode, "replace");
+  for (const bad of [{ phone: { mode: "replace", value: "1" } }, { memoId: "bad id!", phone: { mode: "add", value: "1" } }, { memoId: MEMO, phone: { mode: "overwrite", value: "1" } },
+                     { memoId: MEMO, phone: { mode: "add", value: "" } }, { memoId: MEMO, email: "a@b.c" }, "x", []]) {
+    assert.equal(write(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(loadConfig(join(dir, "g.json")), null);                        // the last write was a bad one
+});
+test("contact: without the section nothing changes (phones and emails by the field list alone)", () => {
+  assert.equal(run("manage_leads", upd({ phones: ["1", "2"], emails: ["a@b.c"] })), null);
+});
+test("contact: phones or emails cannot be written before the lead was read", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } });
+  assert.match(U(upd({ phones: ["5035550142"] }), c, { writes: 0 }), /read this lead first/);
+});
+test("contact: only a read of ONE lead by id, that returned that lead, counts", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } });
+  const body = (id) => [{ type: "text", text: JSON.stringify({ results: [{ id, ok: true, data: { lead: { leadId: Number(id), phones: [], emails: [] } } }] }) }];
+  for (const [input, id, err] of [[{ ids: ["100001", "100002"] }, "100001", false], [{ ids: ["100001"], limit: 5 }, "100001", false], [{ filters: { key: "x" } }, "100001", false],
+                                  [{ ids: ["100001"] }, "100002", false], [{ ids: ["100001"] }, "100001", true]]) {
+    const s = { writes: 0 };
+    observe("mcp__lofty__search_leads", input, body(id), undefined, err, s);
+    assert.match(U(upd({ phones: ["5035550142"] }), c, s), /read this lead first/, JSON.stringify([input, id, err]));
+  }
+});
+test("contact: replace, lead has none: exactly the new number, no note needed", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100001", [], []);
+  assert.equal(U(upd({ phones: ["5035550142"] }), c, s), null);
+});
+test("contact: replace, lead already has exactly that number: allowed, nothing is dropped", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100001", ["+1 (503) 555-0142"], []);
+  assert.equal(U(upd({ phones: ["5035550142"] }), c, s), null);
+});
+test("contact: replace that drops a number needs the audit note first", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100001", ["9712582088"], []);
+  assert.match(U(upd({ phones: ["5035550142"] }), c, s), /first write a note that contains the tag \[contact-change RR-20261129-1201-367149\]/);
+  wrote(s, "Phone from memo: 503 5550142 (lead already has 9712582088). [memo RR-20261129-1201-367149]");   // the old rule's note: wrong tag
+  assert.match(U(upd({ phones: ["5035550142"] }), c, s), /first write a note/);
+  wrote(s, "Contact changed from 971 258 2088 to 503 5550142. [contact-change RR-20261129-1201-367149]");
+  assert.equal(U(upd({ phones: ["5035550142"] }), c, s), null);
+});
+test("contact: the audit note must list EVERY number that is dropped, and be for this memo", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100001", ["9712582088", "5035559999"], []);
+  wrote(s, "Contact changed from 971 258 2088 to 503 5550142. [contact-change RR-20261129-1201-367149]");   // misses the second number
+  assert.match(U(upd({ phones: ["5035550142"] }), c, s), /first write a note/);
+  wrote(s, "Contact changed from 5035559999 and 971-258-2088. [contact-change RR-OTHER-MEMO]");             // another memo's tag
+  assert.match(U(upd({ phones: ["5035550142"] }), c, s), /first write a note/);
+  wrote(s, "Was: 5035559999, 9712582088. [contact-change RR-20261129-1201-367149]");
+  assert.equal(U(upd({ phones: ["5035550142"] }), c, s), null);
+});
+test("contact: an audit note that is already in Lofty (an earlier try) counts when the run READ it", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100001", ["9712582088"], []);
+  observe("mcp__lofty__search_lead_activities", { scope: "lead", lead_id: "100001", channel: "note" },
+    [{ type: "text", text: JSON.stringify({ notes: [{ content: "Contact changed from 9712582088 to 5035550142. [contact-change RR-20261129-1201-367149]" }] }) }], undefined, false, s);
+  assert.equal(U(upd({ phones: ["5035550142"] }), c, s), null);
+});
+test("contact: a note that failed to save does not count", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100001", ["9712582088"], []);
+  observe("mcp__lofty__manage_leads", { action: "add_note", lead_id: "100001", fields: { content: "9712582088 [contact-change RR-20261129-1201-367149]" } }, [], undefined, true, s);
+  assert.match(U(upd({ phones: ["5035550142"] }), c, s), /first write a note/);
+});
+test("contact: replace must be exactly the new number: extra, old, wrong or duplicate values are refused", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100001", [], []);
+  for (const list of [["5035550142", "9712582088"], ["9712582088"], ["5035550143"], ["5035550142", "5035550142"], [], "5035550142", [5035550142], ["x".repeat(201)], ["1", "2", "3", "4", "5", "6"]]) {
+    assert.match(U(upd({ phones: list }), c, s), /lofty-guard/, JSON.stringify(list));
+  }
+});
+test("contact: add is the current numbers in the same order plus the new one", () => {
+  const c = ccfg({ phone: { mode: "add", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100001", ["9712582088", "5035559999"], []);
+  assert.equal(U(upd({ phones: ["9712582088", "5035559999", "5035550142"] }), c, s), null);
+  for (const list of [["5035550142"], ["5035550142", "9712582088", "5035559999"], ["9712582088", "5035550142"], ["9712582088", "5035559999"], ["9712582088", "5035559999", "5035550142", "1"]]) {
+    assert.match(U(upd({ phones: list }), c, s), /adding a phone number/, JSON.stringify(list));
+  }
+});
+test("contact: add when he already has the number leaves the list as it is", () => {
+  const c = ccfg({ phone: { mode: "add", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100001", ["9712582088", "503-555-0142"], []);
+  assert.equal(U(upd({ phones: ["9712582088", "503-555-0142"] }), c, s), null);
+  assert.match(U(upd({ phones: ["9712582088"] }), c, s), /adding a phone number/);
+});
+test("contact: emails follow the same rules, compared without case", () => {
+  const c = ccfg({ email: { mode: "replace", value: "New@Example.test" } }), s = { writes: 0 };
+  readLead(s, "100001", [], ["old@example.test"]);
+  assert.match(U(upd({ emails: ["new@example.test"] }), c, s), /first write a note/);
+  wrote(s, "Contact changed from OLD@example.test to new@example.test. [contact-change RR-20261129-1201-367149]");
+  assert.equal(U(upd({ emails: ["NEW@example.test"] }), c, s), null);
+  assert.match(U(upd({ emails: ["new@example.test", "old@example.test"] }), c, s), /exactly the new one/);
+  const a = ccfg({ email: { mode: "add", value: "new@example.test" } });
+  assert.equal(U(upd({ emails: ["old@example.test", "new@example.test"] }), a, s), null);
+  assert.match(U(upd({ emails: ["new@example.test", "old@example.test"] }), a, s), /adding a email/);
+});
+test("contact: a number or email the memo does not have cannot be written at all", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100001", [], []);
+  assert.match(U(upd({ emails: ["a@b.c"] }), c, s), /this memo has no email to write/);
+  const none = ccfg({});
+  assert.match(U(upd({ phones: ["5035550142"] }), none, s), /this memo has no phone number to write/);
+});
+test("contact: phones and emails in one call are both checked", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" }, email: { mode: "add", value: "n@example.test" } }), s = { writes: 0 };
+  readLead(s, "100001", [], ["o@example.test"]);
+  assert.equal(U(upd({ phones: ["5035550142"], emails: ["o@example.test", "n@example.test"] }), c, s), null);
+  assert.match(U(upd({ phones: ["5035550142"], emails: ["n@example.test"] }), c, s), /adding a email/);
+});
+test("contact: a note write or a name write is not held up by the contact rules", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } }), s = { writes: 0 };
+  assert.equal(U({ action: "add_note", lead_id: "100001", fields: { content: "x" } }, c, s), null);
+  assert.equal(U(upd({ firstName: "Test" }), c, s), null);
+});
+test("contact: the rules still require the right lead (fixed list)", () => {
+  const c = ccfg({ phone: { mode: "replace", value: "503 5550142" } }), s = { writes: 0 };
+  readLead(s, "100002", [], []);
+  assert.match(U(upd({ phones: ["5035550142"] }, "100002"), c, s), /not on the allowed list/);
+});
+test("contact: pin mode carries the same rules", () => {
+  const c = { ...pinCfg(), contact: { memoId: MEMO, phone: { mode: "replace", value: "503 5550142" } } }, s = { writes: 0, pinned: "5001" };
+  assert.match(U(upd({ phones: ["5035550142"] }, "5001"), c, s), /read this lead first/);
+  readLead(s, "5001", ["9712582088"], []);
+  assert.match(U(upd({ phones: ["5035550142"] }, "5001"), c, s), /first write a note/);
+});
+
+
+// ---- contact rules, second round (Opus build review, 2026-11-29): each of these was allowed before the fix ----
+const readRaw = (s, id, lead) => observe("mcp__lofty__search_leads", { ids: [id] }, [{ type: "text", text: JSON.stringify({ results: [{ id, ok: true, data: { lead } }] }) }], undefined, false, s);
+const REPL = () => ccfg({ phone: { mode: "replace", value: "503 5550142" } });
+test("contact: a lead record the guard does not understand is not trusted as 'he has none'", () => {
+  const bad = [{ leadId: 100001, phones: [9712582088], emails: [] },                    // numbers, not strings
+               { leadId: 100001, emails: [] },                                         // phones missing
+               { leadId: 100001, phones: [], emails: [{ v: "a@b.c" }] },               // objects
+               { leadId: 100001, phones: [], emails: null },
+               { leadId: 100001, phones: [], phoneStatuses: [3], emails: [] },         // a status for a phone the list does not show
+               { leadId: 100001, phones: ["9712582088", ""], emails: [] }];            // an empty entry
+  for (const lead of bad) {
+    const s = { writes: 0 };
+    readRaw(s, "100001", lead);
+    assert.match(U(upd({ phones: ["5035550142"] }), REPL(), s), /read this lead first/, JSON.stringify(lead));
+  }
+  const good = { writes: 0 };
+  readRaw(good, "100001", { leadId: 100001, phones: [], phoneStatuses: [], emails: [] });
+  assert.equal(U(upd({ phones: ["5035550142"] }), REPL(), good), null);
+});
+test("contact: a second read the guard cannot trust removes the first picture", () => {
+  const s = { writes: 0 };
+  readLead(s, "100001", [], []);
+  readRaw(s, "100001", { leadId: 100001, phones: [5035550142], emails: [] });
+  assert.match(U(upd({ phones: ["5035550142"] }), REPL(), s), /read this lead first/);
+});
+test("contact: an update that names several leads is refused whatever was read", () => {
+  const c = { ...REPL(), allowedLeadIds: ["100001", "100002"] }, s = { writes: 0 };
+  readLead(s, "100001", [], []);
+  readLead(s, "100002", [], []);
+  for (const input of [{ action: "update", ids: ["100001", "100002"], fields: { phones: ["5035550142"] } },
+                       { action: "update", ids: ["100001"], lead_id: "100002", fields: { phones: ["5035550142"] } },
+                       { action: "update", ids: ["100001", "100001"], fields: { phones: ["5035550142"] } }]) {
+    assert.match(U(input, c, s), /exactly one lead/, JSON.stringify(input));
+  }
+  assert.equal(U(upd({ phones: ["5035550142"] }, "100002"), c, s), null);
+});
+test("contact: a phone or email update may not also set a name or anything else", () => {
+  const s = { writes: 0 };
+  readLead(s, "100001", [], []);
+  assert.match(U(upd({ phones: ["5035550142"], firstName: "X" }), REPL(), s), /send it on its own/);
+});
+test("contact: a note whose answer does not say it was saved is not the audit note", () => {
+  for (const answer of [[], [{ type: "text", text: "{}" }], [{ type: "text", text: JSON.stringify({ results: [{ ok: false }] }) }],
+                        [{ type: "text", text: JSON.stringify({ results: [{ ok: true }, { ok: false }] }) }], [{ type: "text", text: JSON.stringify({ error: "denied", noteId: 1 }) }],
+                        [{ type: "text", text: "not json" }]]) {
+    const s = { writes: 0 };
+    readLead(s, "100001", ["9712582088"], []);
+    wrote(s, "Contact changed from 9712582088 to 5035550142. [contact-change RR-20261129-1201-367149]", "100001", answer);
+    assert.match(U(upd({ phones: ["5035550142"] }), REPL(), s), /first write a note/, JSON.stringify(answer));
+  }
+  const ok = { writes: 0 };
+  readLead(ok, "100001", ["9712582088"], []);
+  wrote(ok, "Contact changed from 9712582088 to 5035550142. [contact-change RR-20261129-1201-367149]", "100001", [{ type: "text", text: JSON.stringify({ results: [{ ok: true }] }) }]);
+  assert.equal(U(upd({ phones: ["5035550142"] }), REPL(), ok), null);
+});
+test("contact: a stored value with nothing to match cannot be replaced here", () => {
+  const s = { writes: 0 };
+  readLead(s, "100001", ["ext. only"], []);
+  wrote(s, "Contact changed from ext. only [contact-change RR-20261129-1201-367149]");
+  assert.match(U(upd({ phones: ["5035550142"] }), REPL(), s), /nothing in it that can be matched/);
+});
+test("contact: the memo id's digits in the tag never stand in for a number", () => {
+  const s = { writes: 0 };
+  readLead(s, "100001", ["3671490"], []);                                  // seven digits that sit inside the memo id RR-20261129-1201-367149 + 0
+  wrote(s, "Contact changed from something. [contact-change RR-20261129-1201-367149]");
+  assert.match(U(upd({ phones: ["5035550142"] }), REPL(), s), /first write a note/);
+});
+test("contact: a short number must be a number of its own in the note, not digits borrowed from its neighbours", () => {
+  const s = { writes: 0 };
+  readLead(s, "100001", ["5550142"], []);
+  wrote(s, "Contact changed from 503 5550142 [contact-change RR-20261129-1201-367149]");          // 503 5550142 is a different (ten-digit) number
+  assert.match(U(upd({ phones: ["5035550142"] }), REPL(), s), /first write a note/);
+  wrote(s, "Contact changed from 555-0142 and 5550142. [contact-change RR-20261129-1201-367149]");
+  assert.equal(U(upd({ phones: ["5035550142"] }), REPL(), s), null);
+});
+test("contact: an email in the audit note must stand alone, not sit inside a longer address", () => {
+  const c = ccfg({ email: { mode: "replace", value: "new@example.test" } }), s = { writes: 0 };
+  readLead(s, "100001", [], ["a@b.com"]);
+  wrote(s, "Contact changed from aa@b.com to new@example.test. [contact-change RR-20261129-1201-367149]");
+  assert.match(U(upd({ emails: ["new@example.test"] }), c, s), /first write a note/);
+  wrote(s, "Contact changed from (A@B.com) to new@example.test. [contact-change RR-20261129-1201-367149]");
+  assert.equal(U(upd({ emails: ["new@example.test"] }), c, s), null);
+});
+test("contact: an audit note for another lead does not count", () => {
+  const s = { writes: 0 };
+  readLead(s, "100001", ["9712582088"], []);
+  wrote(s, "Contact changed from 9712582088. [contact-change RR-20261129-1201-367149]", "100002");
+  assert.match(U(upd({ phones: ["5035550142"] }), REPL(), s), /first write a note/);
+});
+test("contact: a note and the update in the same model turn is refused (the note has no answer yet), then works next turn", () => {
+  const s = { writes: 0 };
+  readLead(s, "100001", ["9712582088"], []);
+  assert.match(U(upd({ phones: ["5035550142"] }), REPL(), s), /first write a note/);          // decided before the note's answer exists
+  wrote(s, "Contact changed from 9712582088. [contact-change RR-20261129-1201-367149]");
+  assert.equal(U(upd({ phones: ["5035550142"] }), REPL(), s), null);
 });

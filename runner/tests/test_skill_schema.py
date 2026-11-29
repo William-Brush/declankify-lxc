@@ -105,5 +105,54 @@ class Reads(unittest.TestCase):
         self.assertIn("note", props("search_lead_activities")["channel"]["enum"])
 
 
+class ContactMode(unittest.TestCase):
+    """The contact-mode text of the skill (docs/contact-mode-plan.md): what Lofty's `update` does, the order, the tag, the one exception to rule 2."""
+    SKILL_MD = (HERE.parents[1] / "pi" / "client-template" / "skills" / "memo-to-lead" / "SKILL.md").read_text()
+
+    def test_the_old_rule_is_still_there_for_a_run_without_the_line(self):
+        self.assertIn("**No line `CONTACT UPDATES: on` (the old rule).** Only fill what Lofty does not already hold. Never overwrite a value that is there.", SKILL)
+        self.assertIn("Otherwise add the new number to the note instead.", SKILL)
+
+    def test_the_new_rule_depends_on_the_runners_line_and_the_clients_choice(self):
+        self.assertIn("**The line `CONTACT UPDATES: on` is there.**", SKILL)
+        self.assertIn("`lead.phone_mode` and `lead.email_mode`", SKILL)
+        for word in ("`replace` or `add`", "**sets the whole list**", "digits only"):
+            self.assertIn(word, SKILL)
+        self.assertNotIn("Unconfirmed", SKILL)                              # the probe of 2026-11-29 settled it
+
+    def test_a_replace_writes_the_audit_note_before_the_update_with_its_own_tag(self):
+        self.assertIn("**first** write the audit note, **then** update", SKILL)
+        self.assertIn("[contact-change <memo_id>]", SKILL)
+        self.assertIn("never put `[memo <memo_id>]` on it", SKILL)           # the idempotency tag must not be reused
+        self.assertIn("do **not** update", SKILL)
+        self.assertLess(SKILL.index("`add_note` with `fields.content`: `Contact changed from"), SKILL.index("Then `update` with `fields.phones: [\"<number>\"]`"))
+
+    def test_the_gaps_the_build_review_found_are_closed_in_words(self):
+        self.assertIn("counts only as a line of the runner's own first message", SKILL)            # a quoted line in a memo cannot switch the rule
+        self.assertIn("For a number or email that has **no** such choice in the payload, the old rule above applies.", SKILL)
+        self.assertIn("never put `[memo <memo_id>]` on it", SKILL)                                   # or a re-run would stop as already applied
+        self.assertIn("never put it inside the memo note", SKILL)
+        self.assertIn("may carry nothing else", SKILL)                                               # the guard refuses a name in the same call
+        self.assertIn("Write the **new** number as digits only", SKILL)                              # existing numbers stay as Lofty gave them
+
+    def test_the_tag_in_the_skill_is_the_one_the_guard_and_the_status_code_look_for(self):
+        import payload as P
+        guard = (HERE.parents[1] / "pi" / "client-template" / "extensions" / "lofty-guard.js").read_text()
+        self.assertIn(P.CONTACT_TAG, guard)
+        self.assertIn(P.CONTACT_TAG + "<memo_id>]", SKILL)
+
+    def test_rule_2_has_one_named_exception_and_only_one(self):
+        rule = next(l for l in self.SKILL_MD.splitlines() if l.startswith("2. **Never add a detail"))
+        self.assertIn("apply step only", rule)
+        self.assertIn("CONTACT UPDATES: on", rule)
+        self.assertIn("audit note", rule)
+        self.assertIn("Nothing else.", rule)
+
+    def test_the_fields_the_new_rule_uses_are_allowed_by_the_runner(self):
+        self.assertIn("phones", RM.WRITE_FIELDS["manage_leads.update"])
+        self.assertIn("emails", RM.WRITE_FIELDS["manage_leads.update"])
+        self.assertIn("content", RM.WRITE_FIELDS["manage_leads.add_note"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -56,6 +56,15 @@ When a memo is going to `held`, the runner runs `lookup-batch.sh` (the agent's c
 - **Containers.** Every agent run is named `declankify-agent-<client>_<memo>-<phase>` (a slug has no `_`, so one client's name is never a prefix of another's); on the time limit the runner removes the container (`state.json` says to check Lofty before `--retry`), and at the start of a run (under the lock) it removes any leftover container of that client. `agent-batch.sh` takes the name from `DECLANKIFY_CONTAINER` and refuses one that does not start with `declankify-agent-<client>_`.
 - The memo is set to `held` first and the check runs after, so a runner stopped during the check never leaves a memo half-extracted. `--lookup` checks the name extraction heard (`payload.json`), not a name the client fixed on the page. A redirect from Lofty is refused, and a single lead whose id the guard cannot use is `unavailable`, not "not found".
 
+## Contact mode: replace or add a phone number or email (`"contact_mode"`, off by default)
+
+A new phone number or email the client accepted either REPLACES what the lead has or is ADDED to it. The client chooses in the Edit sheet; the default is replace (Will, 2026-11-29). Plan, probe result and review: `docs/contact-mode-plan.md`.
+
+- **Off (the default, `"contact_mode": false` or absent):** nothing changes. The apply run gets no choice and no `CONTACT UPDATES` line, the guard has no `contact` section, and the skill's old rule applies (never overwrite a value Lofty has; the new number goes into a note).
+- **On (`"contact_mode": true`; only a real `true` counts):** the first message of the apply run has `CONTACT UPDATES: on`; the payload's `lead.phone_mode` / `lead.email_mode` (`replace` or `add`, set only by the client) are shown to it; `revalidate` refuses a number without a choice; and the guard (`lofty-guard.js`) gets `contact: {memoId, phone: {mode, value}, email: {...}}` and checks the exact list written (Lofty's `update` sets the WHOLE list). A replace that drops a number the lead has needs an audit note first (`[contact-change <memo id>]` listing every number being replaced).
+- **Turning it on:** the page and runner ship as one unit with the flag off. Before the flag goes on: the outbox is empty and every held memo has been looked at again (the lead row's value now carries the choice, so an Accept made earlier goes stale by design). Then a live test on the test lead (the plan's "Tests").
+- Not changed by the flag: the lead's name and mailing address rules.
+
 ## Seeing what happened (admin)
 
 `python3 /opt/declankify/runner/runs_report.py --client <slug> <what>` is read-only and prints to the terminal:

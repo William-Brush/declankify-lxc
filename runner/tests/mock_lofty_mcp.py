@@ -28,6 +28,9 @@ LEADS = {
 }
 
 
+NOTES: dict[str, list[str]] = {}      # lead id -> the contents of the notes written to it (add_note), so a later read of the notes sees them
+
+
 DUPLICATE = {"leadId": 100003, "firstName": "Test", "lastName": "Lead", "phones": [], "emails": [], "streetAddress": "9 Elm Court", "city": "Albany", "state": "OR", "zipCode": "97321"}
 
 
@@ -75,13 +78,33 @@ class H(BaseHTTPRequestHandler):
                     f.write(json.dumps({"tool": p["name"], "arguments": p.get("arguments", {}),
                                         "auth_present": bool(self.headers.get("Authorization"))}) + "\n")
             a = p.get("arguments", {})
+            if p["name"] == "search_leads" and a.get("ids"):
+                # By id, Lofty answers in its own shape: {"results": [{"id", "ok", "data": {"lead": {...}}}]} (seen on the test lead, 2026-11-29)
+                res = [({"id": str(i), "ok": True, "data": {"lead": LEADS[str(i)]}} if str(i) in LEADS else {"id": str(i), "ok": False, "error": "not found"}) for i in a["ids"]]
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"results": res}))})
             if p["name"] == "search_leads":
                 ids = [str(i) for i in a.get("ids", [])]
                 key = json.dumps(a.get("filters", {})).lower()
                 hits = [v for k, v in LEADS.items() if k in ids or (not ids and (v["lastName"].lower() in key or v["firstName"].lower() in key))]
                 return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"_metadata": {"collection": "leads", "limit": 25, "total": len(hits)}, "leads": hits}))})
+            if p["name"] == "search_lead_activities" and a.get("channel") == "note":
+                notes = [{"noteId": n, "content": c} for n, c in enumerate(NOTES.get(str(a.get("lead_id")), []), 1)]
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"notes": notes}))})
             if p["name"].startswith("search_"):
                 return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"items": []}))})
+            if p["name"] == "manage_leads" and a.get("action") == "add_note":
+                with LOCK:
+                    NOTES.setdefault(str(a.get("lead_id")), []).append(str((a.get("fields") or {}).get("content", "")))
+                    note_id = 202380000 + sum(len(v) for v in NOTES.values())
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"noteId": note_id}))})      # Lofty's own answer to a saved note
+            if p["name"] == "manage_leads" and a.get("action") == "update":
+                # Lofty's `update` SETS THE WHOLE phones / emails list (probed on the test lead, 2026-11-29): what is sent is what the lead has afterwards
+                for i in a.get("ids", []):
+                    lead = LEADS.get(str(i))
+                    if lead is not None:
+                        for k in ("phones", "emails"):
+                            if k in (a.get("fields") or {}):
+                                lead[k] = list(a["fields"][k])
             return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"ok": True, "echo": a}))})
         return self._send(200, {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}})
 
@@ -92,7 +115,12 @@ def main():
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--log", required=True)
     ap.add_argument("--duplicate", action="store_true", help="add a second lead with the same name as 100001 (to test choosing one of several)")
+    ap.add_argument("--phones", action="append", default=[], metavar="ID=n1,n2", help="the phones this lead has at the start")
+    ap.add_argument("--emails", action="append", default=[], metavar="ID=e1,e2", help="the emails this lead has at the start")
     ARGS = ap.parse_args()
+    for spec, key in [(x, "phones") for x in ARGS.phones] + [(x, "emails") for x in ARGS.emails]:
+        lead_id, _, values = spec.partition("=")
+        LEADS[lead_id][key] = [v for v in values.split(",") if v]
     if ARGS.duplicate:
         LEADS[str(DUPLICATE["leadId"])] = DUPLICATE
     open(ARGS.log, "w").close()

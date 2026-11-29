@@ -7,5 +7,6 @@
   "apply_mode": "hold",
   "allowed_lead_ids": [],
   "agent_command": "/opt/declankify/agent-batch.sh",
-  "agent_timeout_s": 900
+  "agent_timeout_s": 900,
+  "contact_mode": false
 }
