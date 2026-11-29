@@ -55,7 +55,7 @@ One `manage_leads` `add_note`: `fields.content` ← the payload `notes` text, th
 
 ### `reminders`
 
-One `manage_tasks` `create` per reminder: `fields.type: "Other"`, `fields.content` ← the `title`, a blank line, then `From the memo: "<message>"`, then ` [memo <memo_id>]` at the very end, `fields.leadId` ← the lead id (string), `fields.endAt` ← `timedueby` exactly as given (it already carries the time-zone offset), `fields.assignedRole: "Agent"`. `endAt` is the deadline. Lofty has one text field, `content`, and no separate title or due-date field, so the title is its first line and the pasted words follow it.
+One `manage_tasks` `create` per reminder. Do not pass `kind`: it defaults to a task, and a guard on the server refuses the call if it is there. Use `fields.type: "Other"`, `fields.content` ← the `title`, a blank line, then `From the memo: "<message>"`, then ` [memo <memo_id>]` at the very end, `fields.leadId` ← the lead id (string), `fields.endAt` ← `timedueby` exactly as given (it already carries the time-zone offset), `fields.assignedRole: "Agent"`. `endAt` is the deadline. Lofty has one text field, `content`, and no separate title or due-date field, so the title is its first line and the pasted words follow it.
 
 ### `review_notes`
 

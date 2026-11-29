@@ -46,6 +46,29 @@ test("update may set a name, phone and email", () => assert.equal(run("manage_le
 test("update_property may not set an id (it would edit an existing record)", () => assert.match(run("manage_leads", { action: "update_property", lead_id: "100001", fields: { id: 5, streetAddress: "x" } }), /may not set: id/));
 test("task create may not set an owner or participants", () => assert.match(run("manage_tasks", { action: "create", fields: { leadId: "100001", type: "Appointment", ownerUserId: 7 } }), /may not set: ownerUserId/));
 test("unknown top-level argument is refused", () => assert.match(run("manage_leads", { action: "add_note", lead_id: "100001", owner: "x@y.z" }), /may not use: owner/));
+// ---- `kind` on manage_tasks.create: exactly "task", nowhere else (the model passes it by habit; Lofty defaults to a task) ----
+const TASK = { action: "create", fields: { leadId: "100001", type: "Other", content: "x", endAt: "2026-12-04T09:00:00-08:00", assignedRole: "Agent" } };
+test('kind:"task" on manage_tasks.create is allowed', () => assert.equal(run("manage_tasks", { ...TASK, kind: "task" }), null));
+test("manage_tasks.create without kind is still allowed", () => assert.equal(run("manage_tasks", TASK), null));
+test("every other kind value is refused", () => {
+  for (const k of ["showing", "Task", "task ", " task", "TASK", "tasks", "", null, 0, 1, true, ["task"], { v: "task" }, undefined]) {
+    assert.match(run("manage_tasks", { ...TASK, kind: k }), /may not use: kind/, JSON.stringify(k));
+  }
+});
+test("kind inside fields is refused (not on the field list)", () => assert.match(run("manage_tasks", { action: "create", fields: { ...TASK.fields, kind: "task" } }), /may not set: kind/));
+test("kind on manage_leads is refused even as task", () => assert.match(run("manage_leads", { action: "add_note", lead_id: "100001", kind: "task", fields: { content: "x" } }), /may not use: kind/));
+test("kind:task does not excuse another extra key", () => assert.match(run("manage_tasks", { ...TASK, kind: "task", owner: "x@y.z" }), /may not use: owner/));
+test("kind:task does not bypass confirm_token", () => assert.match(run("manage_tasks", { ...TASK, kind: "task", confirm_token: "abc" }), /confirm_token/));
+test("kind:task does not make another action allowed", () => {
+  for (const action of ["update", "delete", "complete", "cancel", "add_feedback"]) {
+    assert.match(run("manage_tasks", { action, ids: ["1-task"], kind: "task" }), /not an allowed action/, action);
+  }
+});
+test("a task for the wrong lead is still refused with kind:task", () => assert.match(run("manage_tasks", { ...TASK, fields: { ...TASK.fields, leadId: "100002" }, kind: "task" }), /not on the allowed list/));
+test("a task with no lead id is still refused with kind:task", () => assert.match(run("manage_tasks", { action: "create", fields: { content: "x" }, kind: "task" }), /names no lead id/));
+test("pin mode: kind:task before the lead is confirmed is refused on the lead", () =>
+  assert.match(run("manage_tasks", { ...TASK, kind: "task" }, { ...cfg(), allowedLeadIds: [], leadName: { firstname: "Test", lastname: "Testerson" } }), /no lead has been confirmed/));
+
 test("an action with no field list is blocked", () => {
   const c = cfg();
   delete c.allowedFields["manage_leads.add_note"];

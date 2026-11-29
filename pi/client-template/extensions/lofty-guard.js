@@ -107,7 +107,10 @@ export function decide(toolName, input, cfg, state) {
   if (typeof action !== "string" || !actions.includes(action)) {
     return `lofty-guard: ${tool}.${action ?? "?"} is not an allowed action (allowed: ${actions.join(", ") || "none"})`;
   }
-  const extra = Object.keys(input).filter((k) => !TOP_LEVEL_KEYS.includes(k));
+  // One exact exception: Lofty's manage_tasks has an optional `kind` (task | showing, default task) and the model tends to pass `kind: "task"`.
+  // Only that exact value, only on manage_tasks.create. "showing", any other spelling or type, and `kind` anywhere else stay refused.
+  const taskKind = (k) => k === "kind" && tool === "manage_tasks" && action === "create" && input.kind === "task";
+  const extra = Object.keys(input).filter((k) => !TOP_LEVEL_KEYS.includes(k) && !taskKind(k));
   if (extra.length) return `lofty-guard: ${tool}.${action} may not use: ${extra.join(", ")}`;
   const fieldList = cfg.allowedFields[`${tool}.${action}`];
   if (!Array.isArray(fieldList)) return `lofty-guard: no field list for ${tool}.${action}, so it is blocked`;
