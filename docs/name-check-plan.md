@@ -1,6 +1,6 @@
 # Plan: check the lead's name in Lofty before a memo reaches the review page
 
-Branch: `feature/name-check` (cut from `dev`). Status: BUILT on this branch (2026-11-29), not deployed. Draft 2 was revised after an independent Opus review; the build was then reviewed by Opus again. See D13 for the decision, and "Changes made during the build" at the end.
+Branch: `feature/name-check` (cut from `dev`). Status: BUILT and DEPLOYED to CT110 on 2026-11-29 (tag `deployed-2026-11-29`). Draft 2 was revised after an independent Opus review; the build was then reviewed by Opus again. See D13 for the decision, and "Changes made during the build" at the end.
 Review summary: the idea is sound and additive; four mechanisms in draft 1 were wrong or unproven and are fixed below (marked "R").
 
 ## Problem (seen 2026-11-28)

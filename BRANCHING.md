@@ -11,5 +11,8 @@ This folder is its own git repository (Will, 2026-11-29: "we should be using ver
 Deploy: merge `dev` into `main`, run the suites, `./make-installer.sh`, push the installer to CT110, tag `main`.
 Roll back: check out the previous `deployed-*` tag, rebuild the installer, redeploy.
 
-Never commit: `.env`, tokens, the Lofty key, anything under `pi/agent-*`, `dist/` (generated). There is no remote; adding one
-(GitHub or other) puts the hostnames, addresses and the test lead's name in these files outside the vault, so decide that on purpose.
+Never commit: `.env`, tokens, the Lofty key, anything under `pi/agent-*`, `dist/` (generated).
+
+Remote: `origin` is a PRIVATE GitHub repository, `William-Brush/declankify-lxc` (created 2026-11-29). Keep it private: the files name LAN
+addresses, hostnames and the test lead, and the tests carry a throwaway RSA key. Push `main`, `dev`, feature branches and the `deployed-*` tags
+(`git push origin <branch>`, `git push origin --tags`). `main` and the tags are pushed when a deploy is tagged.
