@@ -1,6 +1,7 @@
 # Plan: make Send land in Lofty fast (apply speed-up)
 
 Branch: `feature/apply-speedup` (cut from `dev`). Status: DRAFT 1, waiting for an Opus review, then Will's go. Nothing here is built.
+**Will, 2026-11-29: "number 3 is not possible"** (his suggestion 3, applying memos in parallel = A3.2 below). A3.2 is therefore OUT of scope; it stays in the text only as the record of what was proposed. Whether A3.1 (Send and extraction overlapping) is also affected depends on why 3 is impossible: not yet answered.
 
 ## Problem (measured 2026-11-28, Will's two memos)
 Will pressed "Run queued changes now" at about 6:00:20 PM Pacific with two memos waiting. The tasks landed in Lofty at 6:02:00 and 6:03:43 PM; the runner finished at 6:03:59. Total 3 min 36 s.
@@ -40,9 +41,9 @@ Expected saving: 21 to 39 s per memo that has a reminder.
 - Whether the model then thinks less in that turn is unknown: measure it (see the bench). If it does not, A2 is dropped rather than forced.
 Expected saving: 15 to 45 s per memo, if it works.
 
-### A3. Stop waiting in line
+### A3. Stop waiting in line (A3.2 dropped by Will; A3.1 pending his answer)
 1. **Split Send from extraction.** New unit `declankify-send@.service` runs `run_memos.py --client X --push` under its own lock `.send.lock`; `declankify-runner@.service` runs extraction only (new flag), under `.runner.lock`. The send path unit starts the send service; the memo-landed path and the sweep start the runner service. A Send no longer blocks a new memo and the other way round. Plain `run_memos.py --client X` (no flags) keeps doing both, for manual use. `--retry`, `--approve`, `--lookup` need a decision on which lock they take.
-2. **Parallel sends, bounded.** `push()` uses a small worker pool (default 2, a client-config key `send_workers`), one apply per memo. This needs a PER-RUN guard config: `write_guard` writes `guards/<memo_id>.json` in the agent home and the run gets `LOFTY_GUARD_CONFIG=/home/pi/.pi/agent/guards/<memo_id>.json` (env pass-through in `agent-batch.sh`, `-e`, validated like the memo id). Per-memo state files are already separate; `leads.log.jsonl` and `push.log.jsonl` are appended one short line at a time. Old guard files are deleted after the run.
+2. **[DROPPED by Will, 2026-11-29] Parallel sends, bounded.** `push()` uses a small worker pool (default 2, a client-config key `send_workers`), one apply per memo. This needs a PER-RUN guard config: `write_guard` writes `guards/<memo_id>.json` in the agent home and the run gets `LOFTY_GUARD_CONFIG=/home/pi/.pi/agent/guards/<memo_id>.json` (env pass-through in `agent-batch.sh`, `-e`, validated like the memo id). Per-memo state files are already separate; `leads.log.jsonl` and `push.log.jsonl` are appended one short line at a time. Old guard files are deleted after the run.
 Expected: two memos take about as long as the slower one (about 1 min after A1 and A2 instead of 3.6 min), and a memo recorded during a Send is extracted at once.
 
 ### The test bench
