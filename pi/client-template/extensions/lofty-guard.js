@@ -18,7 +18,7 @@
 //   - allowedLeadIds non-empty: a fixed list (the old mode).
 //   - allowedLeadIds empty, PIN MODE (the default since 2026-11-28, D8): the one lead that a NAME search for the reviewed
 //     name returns exactly once. A search_leads call with filters.key (never `ids`) whose result holds exactly one lead,
-//     named like leadName, pins that lead for the rest of the run; the first pin stands. The search must be exactly {filters:{key}}: any
+//     named like leadName (nameMatches: with one name only, that name as the first OR the last name), pins that lead for the rest of the run; the first pin stands. The search must be exactly {filters:{key}}: any
 //     other argument (limit, cursor, sort, scope, ...) pins nothing (isNameSearch). Until then every write is blocked.
 //     So the model cannot be talked, or mistaken, into writing to any other lead, and nobody maintains a list.
 //     (A search and a write in the same turn: the write is decided before the result exists and is blocked; the model
@@ -93,12 +93,22 @@ export function isNameSearch(input) {
   return keys.length === 1 && keys[0] === "key" && typeof f.key === "string";
 }
 
-// Does this lead carry the reviewed name? The one rule used everywhere (pin, name check, chooser): first name equal, and last name
-// equal unless the review gave none. Compared after Unicode NFKC, lower case, single spaces.
+// Does this lead carry the reviewed name? The one rule used everywhere (pin, name check, chooser): first name equal and last name
+// equal. When the review gave only ONE name (lastname empty), that name may be the lead's first OR last name: people say "Testerson"
+// for Test Testerson (Will, 2026-11-29). Compared after Unicode NFKC, lower case, single spaces.
 export function nameMatches(lead, leadName) {
   const first = norm(leadName?.firstname);
   const last = norm(leadName?.lastname);
-  return Boolean(first) && norm(lead?.firstName) === first && (!last || norm(lead?.lastName) === last);
+  if (!first) return false;
+  if (!last) return norm(lead?.firstName) === first || norm(lead?.lastName) === first;
+  return norm(lead?.firstName) === first && norm(lead?.lastName) === last;
+}
+
+// With only one name reviewed, the payload's "firstname" may really be the lead's last name, so the apply step must never write a name:
+// it could rename "Test Testerson" to "Testerson Testerson". Pin mode only (a fixed list has no reviewed name).
+const NAME_FIELDS = ["firstName", "lastName"];
+export function singleName(cfg) {
+  return Boolean(cfg && cfg.allowedLeadIds.length === 0 && norm(cfg.leadName?.firstname) && !norm(cfg.leadName?.lastname));
 }
 
 // A lead's id as a string, or null when it is missing or cannot be held exactly.
@@ -170,6 +180,8 @@ export function decide(toolName, input, cfg, state) {
   }
   const badFields = Object.keys(input.fields ?? {}).filter((k) => !fieldList.includes(k));
   if (badFields.length) return `lofty-guard: ${tool}.${action} may not set: ${badFields.join(", ")}`;
+  const nameSet = Object.keys(input.fields ?? {}).filter((k) => NAME_FIELDS.includes(k));
+  if (nameSet.length && singleName(cfg)) return `lofty-guard: only one name was given for this memo, so ${tool}.${action} may not set ${nameSet.join(", ")} (it may be the lead's last name)`;
   const ids = leadIdsIn(input);
   if (ids.length === 0) return `lofty-guard: ${tool}.${action} names no lead id, so it cannot be checked`;
   const pinMode = cfg.allowedLeadIds.length === 0;

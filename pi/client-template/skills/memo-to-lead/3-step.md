@@ -15,9 +15,11 @@ The transcript of one memo (`transcript.txt`), and a short header the runner wri
 ## What to do, in order
 1. Read `2-map.md` for the JSON shape and the rules.
 2. Read the transcript once, all the way through.
-3. Find the lead and fill `lead` with only what the transcript states. The person the memo is about is the lead, even if the memo says nothing about real estate. If only one name is given, it goes in `firstname` and `lastname` is `null`.
+3. Find the lead and fill `lead` with only what the transcript states. The person the memo is about is the lead, even if the memo says nothing about real estate. If only one name is given, it goes in `firstname` and `lastname` is `null`, even when it sounds like a surname ("Testerson"): the lookup matches one name against both the first and the last name in Lofty, and the client sees which lead it found.
 4. Find every property the lead is buying or selling. Add one item to `properties` for each, and set `agent_representation` to `buy` or `sell`. If there are none, `properties` is `[]`.
+   - A property needs something that tells it apart: an address or street name, or details such as bedrooms, price or style. A passing mention with nothing like that ("show him the house", "the place we saw") is not a property: keep those words in `notes` (or in a reminder, if he asked to be reminded), not in `properties`.
 5. Put the lead's family, interests and other personal details in `notes` as one string, in the agent's own words where possible. A plain fact ("Birthday is in March.") goes in `notes`. Only a request ("remind me", "need to", "got to") becomes a reminder, except for birthdays (see step 6).
+   - **When he says "add a note" (or "note that", "make a note"), what follows is the note.** Put those words in `notes`, as he said them, and do not turn them into a property or a reminder. If they also contain a date ("on Thursday next week"), keep it in the note's words and add a `review_notes` line saying it could also be a reminder; the client decides.
 6. Find every task or follow-up and add one item to `reminders`. One "remind me" is always one reminder, for the date requested, even if it asks for several things. Example: "remind me to wish her happy birthday in march and ask how the knitting went" is one reminder. Work out `timedueby` as a real date and time from the recording date. Give each reminder a `title` and a `message`, as described under "Reminder titles and messages" below.
    - Write `timedueby` in ISO 8601 with the Pacific offset, as `2-map.md` shows. Use `-07:00` from the second Sunday in March to the first Sunday in November, and `-08:00` the rest of the year. Check this for every reminder separately. Example: in 2027 daylight time starts Sun Mar 14, so Mar 1, 2027 is `-08:00` and Apr 13, 2027 is `-07:00`. A program rechecks every offset after you and corrects it, so a wrong offset does not reach Lofty, but work it out carefully anyway.
    - A reminder can be recurring, but assume it is not unless the memo explicitly says so ("every Friday", "each month"). If it does, write the first time it is due and add the recurrence to `review_notes`. A day name ("Friday") means the next one after the recording date. Example: "Add to my Friday thank you card list", recorded Tue Oct 13, 2026, is one reminder on Fri Oct 16, 2026.
@@ -39,10 +41,11 @@ One JSON object per transcript, with exactly the fields shown below, as your who
 
 Each reminder has two texts, so it reads well in a task list and still shows exactly what was said.
 
-- **`title`**: one short instruction that makes sense on its own. Build it from the agent's own words: the action ("Call", "Email", "Send", "Check in with", "Link ... with"), then the lead's name as it is in `lead` (the first name if that is all there is), then "about ..." with the topic if the memo names one. Leave the time words out ("tomorrow", "Friday at 2 PM", "in 6 months"): the due date already carries them in `timedueby`. Keep a day or month name only when it is part of a name or topic, like a "Friday thank you card list". Replace "him", "her" and "them" with the lead's name. Add no word that carries a fact the memo does not state: no topic, reason or place that was not said. Examples, for a lead named John Jameson:
+- **`title`**: one short instruction that makes sense on its own, the way the agent would say it to himself. Build it from the agent's own words: the action ("Call", "Email", "Send", "Check in with", "Link ... with"), then the lead's name as it is in `lead` (the first name if that is all there is), then "about ..." with the topic if the memo names one. Use "about" only for a subject to talk over ("about plumbers", "about the inspection"). When the memo says what to do or say on the call ("call him and tell him happy birthday"), write it as two actions joined by "and", not "about": "Call and wish Tess Testerson a happy birthday", never "Call Tess Testerson about happy birthday". Leave out filler such as "or whatever", "and stuff", "I guess". Leave the time words out ("tomorrow", "Friday at 2 PM", "in 6 months"): the due date already carries them in `timedueby`. Keep a day or month name only when it is part of a name or topic, like a "Friday thank you card list". Replace "him", "her" and "them" with the lead's name. Add no word that carries a fact the memo does not state: no topic, reason or place that was not said. Examples, for a lead named John Jameson:
   - "remind me to call him tomorrow about plumbers" becomes "Call John Jameson about plumbers".
   - "We talked about plumbing issues. Remind me to call him tomorrow." becomes "Call John Jameson about plumbing issues". The topic comes from the sentence before the request.
   - For a lead named Francis, "remind me to wish her happy birthday in march and ask how the knitting went" becomes "Wish Francis happy birthday and ask how the knitting went".
+  - For a lead named Tess Testerson, "remind me to call him next Friday, and tell him happy birthday or whatever" becomes "Call and wish Tess Testerson a happy birthday".
   - "add to my Friday thank you card list" becomes "Add Francis to Friday thank you card list": here "Friday" is part of the list's name, so it stays.
 - **`message`**: the description. Paste the text from the transcript that the reminder came from, exactly as it was said: the sentence with the request, plus the sentence before it when the topic is there (so the second example above is `"We talked about plumbing issues. Remind me to call him tomorrow."`). Do not rewrite, shorten or correct it. A program checks that it appears in the transcript.
 
@@ -107,6 +110,27 @@ It produces this file. Every package has exactly these fields, in this order:
   ]
 }
 ```
+
+## A second example: one name, a note, no property
+
+Recorded Sat Nov 28, 2026 (invented name):
+
+> Add a note to Pemberton, show him the house on Thursday next week.
+
+```json
+{
+  "lead": { "firstname": "Pemberton", "lastname": null, "address": null, "phonenumber": null, "email": null },
+  "properties": [],
+  "notes": "Show him the house on Thursday next week.",
+  "reminders": [],
+  "review_notes": [
+    "Only one name given, 'Pemberton', placed in firstname; it may be his last name.",
+    "The note mentions Thursday next week (Thu Dec 3, 2026); it could also be a reminder if you want one."
+  ]
+}
+```
+
+"The house" has no address or details, so it is not a property. He said "add a note", so the words are the note, not a reminder.
 
 ## If something is missing or does not add up
 

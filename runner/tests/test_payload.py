@@ -213,6 +213,15 @@ class Normalise(unittest.TestCase):
         self.assertEqual(out.payload["reminders"][0]["title"], "link him with the plumber by Friday at 6 p.m.")
         self.assertTrue(any("no title was given" in n for n in out.payload["review_notes"]))
 
+    def test_a_property_with_no_address_or_details_is_flagged_as_maybe_a_note(self):
+        r = jameson_reply()
+        out = P.normalise(r, ctx(), JAMESON_MEMO)
+        self.assertFalse(any("no address or details" in n for n in out.payload["review_notes"]))   # 5th Street has an address
+        r["properties"][0]["address"] = None
+        out = P.normalise(r, ctx(), JAMESON_MEMO)
+        self.assertTrue(any("property 1 has no address or details" in n for n in out.payload["review_notes"]))
+        self.assertEqual(len(out.payload["properties"]), 2)        # flagged, never dropped: the client decides
+
     def test_title_that_does_not_name_the_lead_is_flagged(self):
         r = jameson_reply()
         r["reminders"][0]["title"] = "Link him with the plumber by Friday at 6 p.m."

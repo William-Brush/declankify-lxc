@@ -127,6 +127,15 @@ test("no last name: the guard matches on the first name alone, so does the check
   assert.equal((await run({ leads: [lead("Other", "Anything")] }, payload("Test", null))).result.status, "not_found");
 });
 
+test("one name that is the lead's LAST name: matched, and the page is told the full name (the 10 PM 'Testerson' memo, 2026-11-29)", async () => {
+  const r = await run({ leads: [lead("Test", "Testerson")] }, payload("Testerson", null));
+  assert.equal(r.result.status, "matched");
+  assert.deepEqual(r.calls[2].args, { filters: { key: "Testerson" } });
+  assert.deepEqual([r.result.candidates[0].firstname, r.result.candidates[0].lastname], ["Test", "Testerson"]);
+  const two = await run({ leads: [lead("Test", "Testerson"), lead("Testerson", "Smith")] }, payload("Testerson", null));
+  assert.deepEqual([two.result.status, two.result.named], ["several", 2]);            // both carry the name: the client chooses
+});
+
 test("no first name: unavailable, and Lofty is never asked", async () => {
   const { result, calls } = await run({ leads: [lead("A", "B")] }, payload("", "Testerson"));
   assert.equal(result.status, "unavailable");
