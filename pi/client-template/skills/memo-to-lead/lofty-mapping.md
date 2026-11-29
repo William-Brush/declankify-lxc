@@ -2,7 +2,7 @@
 
 The rules for the **apply** step. You get a `payload.json` that has already been checked (shape, dates, time-zone offsets) and the memo id. You find the lead in Lofty and write the changes through the Lofty MCP tools. You never edit the payload: if something in it looks wrong, leave that part out and say so in the report.
 
-Field names below come from Lofty's published API reference (checked 2026-11-27). The tool's own input schema, which you can see, wins if it differs. Where this file says *unconfirmed*, the call has not yet been run against Lofty: do it as written, and report exactly what Lofty answered.
+Field names below come from two sources. **Checked against the Lofty MCP tool schema on 2026-11-29 (`tools/list`):** `manage_tasks` `create` (every field, its required/optional status and its allowed values) and `manage_leads` `add_note` (`lead_id`, `fields.content`, `fields.isPin`). **Not declared by the tool schema, taken from Lofty's published API reference (checked 2026-11-27) and not yet confirmed live:** the `fields` of `manage_leads` `update` and `update_property` (the tool declares `fields` as a free-form object for them). The tool's own input schema, which you can see, wins if it differs. Where this file says *unconfirmed*, the call has not yet been run against Lofty: do it as written, and report exactly what Lofty answered.
 
 ## Tools you may have
 
@@ -15,8 +15,9 @@ Send every lead id as a **string**, for example `"100001"`. Lofty ids are 64-bit
 
 ## Order of work
 
-1. **Find the lead.** `search_leads` with `filters: {key: "<firstname> <lastname>"}` (free text; with one name only, search that name). If the tool's schema names the free-text filter differently, use its name.
-   - Exactly one match: use its `leadId`.
+1. **Find the lead.** `search_leads` with `filters: {key: "<firstname> <lastname>"}` (free text; with one name only, search that name). Pass **only** `filters.key`, and make the key exactly the payload's first name and last name with one space between them (with one name only, that name): no email, phone, street or title. Any other argument (`limit`, `sort`, `cursor`, `scope`, a second filter) or any other key stops the guard from confirming the lead, and every write is then refused. If the tool's schema names the free-text filter differently, use its name.
+   - If the run's first message has a line `CONFIRMED LEAD ID: <id>`, the client chose that lead on the review page from several with this name. Search by name exactly as above anyway. If the result contains a lead whose `leadId` is that id, use that id and no other, even when the result holds several leads. If it is not in the result, **stop and write nothing**: report `no unique lead match` and say the chosen lead was not found.
+   - Otherwise, exactly one match: use its `leadId`.
    - None, or more than one: **stop. Write nothing.** Report `no unique lead match`, with the name searched and how many leads came back. Never create a lead.
 2. **Read before writing.** `search_leads` with `ids: ["<leadId>"]` for the lead's current phones, emails and properties. `search_lead_activities` (notes) for this lead.
 3. **Check this memo was not already applied.** If any existing note or task contains `[memo <memo_id>]`, stop and report `already applied`. This is what makes a re-run safe.
@@ -40,7 +41,7 @@ Only fill what Lofty does not already hold. Never overwrite a value that is ther
 | `email` | `update`: `fields.emails: ["<email>"]` | Same rule. |
 | `address` | `update_property`: `fields: {streetAddress: "<address>", mailAddress: true}` | A mailing address. Skip if the lead already has one. |
 
-Pass the lead id as `lead_id`. If Lofty rejects it, the error names the argument it wants: retry once with `ids: ["<leadId>"]`.
+Which argument carries the lead id (from the tool schema, 2026-11-29): `update` and `update_property` take `ids: ["<leadId>"]`; `add_note` takes `lead_id: "<leadId>"`. If Lofty still rejects the call, its error names the argument it wants: retry once with that, and report it.
 
 ### `properties`
 
@@ -55,7 +56,7 @@ One `manage_leads` `add_note`: `fields.content` ← the payload `notes` text, th
 
 ### `reminders`
 
-One `manage_tasks` `create` per reminder: `fields.type: "Other"`, `fields.content` ← the `title`, a blank line, then `From the memo: "<message>"`, then ` [memo <memo_id>]` at the very end, `fields.leadId` ← the lead id (string), `fields.endAt` ← `timedueby` exactly as given (it already carries the time-zone offset), `fields.assignedRole: "Agent"`. `endAt` is the deadline. Lofty has one text field, `content`, and no separate title or due-date field, so the title is its first line and the pasted words follow it.
+One `manage_tasks` `create` per reminder. Do not pass `kind`: it defaults to a task, and a guard on the server refuses the call if it is there. Use `fields.type: "Other"`, `fields.content` ← the `title`, a blank line, then `From the memo: "<message>"`, then ` [memo <memo_id>]` at the very end, `fields.leadId` ← the lead id (string), `fields.endAt` ← `timedueby` exactly as given (it already carries the time-zone offset), `fields.assignedRole: "Agent"`. `endAt` is the deadline. Lofty has one text field, `content`, and no separate title or due-date field, so the title is its first line and the pasted words follow it.
 
 ### `review_notes`
 

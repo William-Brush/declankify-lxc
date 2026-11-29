@@ -1,0 +1,109 @@
+"""The skill and the guard against Lofty's own tool schemas (apply speed-up: "no guesswork on how to structure the JSON").
+
+  cd /root/mindvault/30_Workflows/declankify-lxc && python3 -I -B -m unittest discover -s runner/tests -p "test_skill_schema.py" -v
+
+The fixture runner/tests/fixtures/lofty-tools.json is the live `tools/list` of the Lofty MCP server (read 2026-11-29; refresh with
+runner/refresh_lofty_schema.sh and read the diff). What is checked offline is only what the schema DECLARES. What it leaves free-form is listed
+in UNDECLARED below, on purpose: a test that fails the day Lofty starts declaring them, so someone looks.
+"""
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import run_memos as RM  # noqa: E402
+
+SCHEMA = json.loads((HERE / "fixtures" / "lofty-tools.json").read_text())["tools"]
+SKILL = (HERE.parents[1] / "pi" / "client-template" / "skills" / "memo-to-lead" / "lofty-mapping.md").read_text()
+# Fields of manage_leads actions that the MCP schema does NOT declare (free-form `fields`): not confirmable here, see the skill's note.
+UNDECLARED = {"manage_leads.update", "manage_leads.update_property"}
+
+
+def props(tool):
+    return SCHEMA[tool]["inputSchema"]["properties"]
+
+
+class Tasks(unittest.TestCase):
+    def test_every_allowed_task_field_is_declared_by_lofty(self):
+        declared = set(props("manage_tasks")["fields"]["properties"])
+        self.assertLessEqual(set(RM.WRITE_FIELDS["manage_tasks.create"]), declared)
+
+    def test_the_values_the_skill_sets_are_in_lofty_enums(self):
+        f = props("manage_tasks")["fields"]["properties"]
+        self.assertIn("Other", f["type"]["enum"])
+        self.assertIn("Agent", f["assignedRole"]["enum"])
+        self.assertIn('`fields.type: "Other"`', SKILL)
+        self.assertIn('`fields.assignedRole: "Agent"`', SKILL)
+
+    def test_the_skill_sets_every_field_lofty_requires_for_a_todo(self):
+        f = props("manage_tasks")["fields"]["properties"]
+        # "Required for create" in the description, not tied to appointments or showings (assignedRole is "unless Appointment": required for to-dos)
+        required = [k for k, v in f.items() if "Required for create" in str(v.get("description", "")) and "when fields.type=Appointment" not in str(v.get("description", ""))]
+        self.assertEqual(sorted(required), ["assignedRole", "content", "endAt", "leadId", "type"])
+        section = SKILL.split("### `reminders`")[1].split("### `review_notes`")[0]
+        for k in required:
+            self.assertIn(f"fields.{k}", section, k)
+
+    def test_kind_is_optional_and_defaults_to_task(self):
+        kind = props("manage_tasks")["kind"]
+        self.assertEqual(kind["enum"], ["task", "showing"])
+        self.assertNotIn("kind", SCHEMA["manage_tasks"]["inputSchema"]["required"])
+        self.assertTrue(kind["description"].startswith("Default 'task'"), kind["description"][:60])
+
+    def test_top_level_arguments_of_tasks_are_what_the_guard_expects(self):
+        self.assertEqual(set(props("manage_tasks")), {"action", "kind", "ids", "fields", "confirm_token"})
+
+
+class Leads(unittest.TestCase):
+    def test_add_note_follows_the_schema(self):
+        p = props("manage_leads")
+        self.assertIn("lead_id", p)
+        self.assertIn("Required for add_note", p["lead_id"]["description"])
+        self.assertIn("'content' (required) and 'isPin'", p["fields"]["description"])
+        self.assertEqual(RM.WRITE_FIELDS["manage_leads.add_note"], ["content", "isPin"])
+        self.assertIn("`add_note` takes `lead_id", SKILL)
+
+    def test_update_and_update_property_take_ids_not_lead_id(self):
+        p = props("manage_leads")
+        self.assertIn("update/trash/assign/update_property", p["ids"]["description"])
+        self.assertNotIn("update", p["lead_id"]["description"].replace("update_note", ""))      # lead_id is only for add_note / add_manual_log
+        self.assertIn("`update` and `update_property` take `ids", SKILL)
+        self.assertNotIn("Pass the lead id as `lead_id`", SKILL)                                # the old, wrong instruction
+
+    def test_the_actions_the_pipeline_uses_exist(self):
+        actions = props("manage_leads")["action"]["enum"]
+        for a in RM.WRITE_TOOLS["manage_leads"]:
+            self.assertIn(a, actions)
+        self.assertEqual(RM.WRITE_TOOLS["manage_tasks"], ["create"])
+        self.assertIn("create", props("manage_tasks")["action"]["enum"])
+
+    def test_what_the_schema_does_not_declare_is_listed_so_it_is_not_forgotten(self):
+        """manage_leads.fields has NO declared properties: the names for update / update_property cannot be checked against Lofty's tool schema."""
+        self.assertEqual(props("manage_leads")["fields"].get("properties") or {}, {})
+        for key in UNDECLARED:
+            self.assertIn(key, RM.WRITE_FIELDS)
+        self.assertIn("not yet confirmed live", SKILL)
+
+    def test_the_tool_says_some_actions_need_a_confirmation_the_guard_refuses(self):
+        self.assertIn("needsConfirmation", SCHEMA["manage_leads"]["description"])
+        self.assertIn("confirm_token", props("manage_leads"))
+        # RM never passes a confirm_token and the guard refuses one: which of our actions (if any) are 'past the risk threshold' is only visible in a tool result.
+
+
+class Reads(unittest.TestCase):
+    def test_the_read_tools_and_arguments_the_skill_uses_exist(self):
+        for t in RM.READ_TOOLS:
+            self.assertIn(t, SCHEMA)
+        self.assertIn("filters", props("search_leads"))
+        self.assertIn("ids", props("search_leads"))
+        for k in ("scope", "lead_id", "channel"):
+            self.assertIn(k, props("search_lead_activities"))
+        self.assertIn("lead_id", props("search_tasks"))
+        self.assertIn("note", props("search_lead_activities")["channel"]["enum"])
+
+
+if __name__ == "__main__":
+    unittest.main()

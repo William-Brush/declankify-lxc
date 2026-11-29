@@ -34,10 +34,11 @@ class Fake:
     """A stand-in for lookup-batch.sh: records the memo ids it was asked about."""
 
     def __init__(self, answer):
-        self.answer, self.asked = answer, []
+        self.answer, self.asked, self.finals = answer, [], []
 
-    def __call__(self, memo_id):
+    def __call__(self, memo_id, final=False):
         self.asked.append(memo_id)
+        self.finals.append(final)
         out = self.answer(memo_id) if callable(self.answer) else self.answer
         if isinstance(out, Exception):
             raise out
@@ -86,7 +87,7 @@ class WhatItWrites(LookupBase):
         extra = json.dumps({"status": "matched", "searched": {"firstname": "A", "lastname": "B", "leadId": "9"}, "n": 1, "phones": ["555"], "email": "x@y.z"})
         r, _ = self.runner(lambda m: (0, extra, ""))
         r.lookup_lead(MEMO, self.out)
-        self.assertEqual(sorted(self.written()), ["checked_at", "n", "searched", "status"])
+        self.assertEqual(sorted(self.written()), ["candidates", "checked_at", "n", "named", "searched", "status"])
         self.assertEqual(self.written()["searched"], {"firstname": "A", "lastname": "B"})
         for bad in ({"status": "found"}, {"status": "matched", "searched": "Test Testerson"}, {"status": "matched", "searched": {"firstname": 5, "lastname": "x"}},
                     {"status": "matched", "searched": {"firstname": "x" * 61, "lastname": ""}}, [], "matched", None):
@@ -199,7 +200,7 @@ class TheTimeLimit(unittest.TestCase):
             rc, out, err = self.runner().run_lookup(MEMO)
         self.assertEqual(rc, 124)
         self.assertEqual(calls[0], ["/nonexistent/lookup-batch.sh", D.CLIENT, MEMO])
-        self.assertEqual(calls[1], ["docker", "rm", "-f", f"declankify-lookup-{MEMO}"])
+        self.assertEqual(calls[1], ["docker", "rm", "-f", f"declankify-lookup-{D.CLIENT}_{MEMO}"])
 
     def test_a_missing_script_is_a_failure_not_a_crash(self):
         rc, out, err = self.runner().run_lookup(MEMO)

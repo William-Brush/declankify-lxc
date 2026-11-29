@@ -28,6 +28,9 @@ LEADS = {
 }
 
 
+DUPLICATE = {"leadId": 100003, "firstName": "Test", "lastName": "Lead", "phones": [], "emails": [], "streetAddress": "9 Elm Court", "city": "Albany", "state": "OR", "zipCode": "97321"}
+
+
 def result(text, is_error=False):
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
@@ -76,7 +79,7 @@ class H(BaseHTTPRequestHandler):
                 ids = [str(i) for i in a.get("ids", [])]
                 key = json.dumps(a.get("filters", {})).lower()
                 hits = [v for k, v in LEADS.items() if k in ids or (not ids and (v["lastName"].lower() in key or v["firstName"].lower() in key))]
-                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"leads": hits}))})
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"_metadata": {"collection": "leads", "limit": 25, "total": len(hits)}, "leads": hits}))})
             if p["name"].startswith("search_"):
                 return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"items": []}))})
             return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"ok": True, "echo": a}))})
@@ -88,7 +91,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--log", required=True)
+    ap.add_argument("--duplicate", action="store_true", help="add a second lead with the same name as 100001 (to test choosing one of several)")
     ARGS = ap.parse_args()
+    if ARGS.duplicate:
+        LEADS[str(DUPLICATE["leadId"])] = DUPLICATE
     open(ARGS.log, "w").close()
     srv = ThreadingHTTPServer(("127.0.0.1", ARGS.port), H)
     print(f"mock_lofty_mcp listening on 127.0.0.1:{ARGS.port}", file=sys.stderr, flush=True)

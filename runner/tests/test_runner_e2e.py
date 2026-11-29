@@ -81,12 +81,12 @@ class E2E(unittest.TestCase):
             p.wait(timeout=5)
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def start_mocks(self, script):
+    def start_mocks(self, script, duplicate=False):
         (self.root / "script.json").write_text(json.dumps(script))
         self.procs.append(subprocess.Popen([sys.executable, "-I", str(HERE / "mock_openai.py"), "--port", str(self.model_port),
                                             "--script", str(self.root / "script.json"), "--log", str(self.req_log)], stderr=subprocess.DEVNULL))
         self.procs.append(subprocess.Popen([sys.executable, "-I", str(HERE / "mock_lofty_mcp.py"), "--port", str(self.lofty_port),
-                                            "--log", str(self.mcp_log)], stderr=subprocess.DEVNULL))
+                                            "--log", str(self.mcp_log)] + (["--duplicate"] if duplicate else []), stderr=subprocess.DEVNULL))
         time.sleep(1.0)
 
     def add_memo(self, memo_id=MEMO_ID, transcript=TRANSCRIPT, received=None):
@@ -251,8 +251,8 @@ class E2E(unittest.TestCase):
         self.assertTrue((self.data / "reviews" / self.client / "sent" / f"{MEMO_ID}.json").exists())
         self.assertEqual(len([c for c in self.lofty_calls() if c["tool"].startswith("manage_")]), 3)   # the guard still stood between the model and Lofty
 
-    def reviewed_and_sent(self, cfg):
-        """Hold, accept every item, Send: the state a memo is in when the runner is asked to push it."""
+    def reviewed_and_sent(self, cfg, before_send=None):
+        """Hold, accept every item, Send: the state a memo is in when the runner is asked to push it. `before_send(store)` may add marks first."""
         self.run_cli(cfg, "--init")
         time.sleep(1.1)
         self.add_memo()
@@ -262,7 +262,67 @@ class E2E(unittest.TestCase):
         store = RV.Store(self.client, self.data, self.home)
         for r in store.load_memo(MEMO_ID).rows:
             store.add_mark(r.id, "accept")
+        if before_send:
+            before_send(store)
         self.assertEqual(store.send(by="test")["queued"], [MEMO_ID])
+
+    def two_same_named(self, store, chosen_id="100003"):
+        """What the held-time name check leaves for a name with two leads, then the client's pick (D14)."""
+        cands = [{"id": "100001", "firstname": "Test", "lastname": "Lead", "address": None},
+                 {"id": chosen_id, "firstname": "Test", "lastname": "Lead", "address": "9 Elm Court, Albany, OR 97321"}]
+        self.out("lead-check.json").write_text(json.dumps({"status": "several", "searched": {"firstname": "Test", "lastname": "Lead"}, "n": 2, "named": 2,
+                                                           "candidates": cands, "checked_at": "2026-11-28T03:01:00+00:00"}))
+        store.add_mark(f"{MEMO_ID}:pick:0", "change", {"cand": 1})
+
+    def test_a_chosen_lead_among_two_same_named_is_the_only_one_written_to(self):
+        """D14 on the REAL Pi 1.6: the name search returns two leads; the guard pins the one the client chose (expectLeadId), not the other."""
+        chosen = [{"text": json.dumps(EXTRACT_OK)},
+                  {"tool_calls": [{"name": "mcp__lofty__search_leads", "arguments": {"filters": {"key": "Test Lead"}}}]},
+                  {"tool_calls": [
+                      {"name": "mcp__lofty__manage_leads", "arguments": {"action": "add_note", "lead_id": "100003", "fields": {"content": f"Her birthday is in March. [memo {MEMO_ID}]", "isPin": False}}},
+                      {"name": "mcp__lofty__manage_tasks", "arguments": {"action": "create", "fields": {"type": "Other", "content": "x", "leadId": "100003", "endAt": "2026-10-27T09:00:00-07:00", "assignedRole": "Agent"}}},
+                      {"name": "mcp__lofty__manage_leads", "arguments": {"action": "add_note", "lead_id": "100001", "fields": {"content": "THE OTHER TEST LEAD", "isPin": False}}}]},
+                  {"text": json.dumps({"memo_id": MEMO_ID, "lead_id": "100003", "result": "partial"})}]
+        self.start_mocks(chosen, duplicate=True)
+        cfg = self.config(allowed_lead_ids=[], lead_lookup=False)
+        self.reviewed_and_sent(cfg, before_send=self.two_same_named)
+        self.assertEqual(self.run_cli(cfg, "--push"), 0)
+        self.assertEqual(self.state()["phase"], "applied")
+        guard = json.loads((self.home / "pi" / f"agent-{self.client}" / "lofty-guard.json").read_text())
+        self.assertEqual((guard["allowedLeadIds"], guard["expectLeadId"]), ([], "100003"))
+        writes = [c for c in self.lofty_calls() if c["tool"].startswith("manage_")]
+        self.assertEqual(len(writes), 2)
+        self.assertTrue(all("100003" in json.dumps(c["arguments"]) for c in writes))
+        self.assertTrue(all("100001" not in json.dumps(c["arguments"]) for c in writes))      # the other lead with the same name was never written to
+        blocked = [c for c in json.loads(self.out("applied.json").read_text()) if c["isError"]]
+        self.assertEqual(len(blocked), 1)
+        self.assertIn("not the lead this memo was confirmed for", blocked[0]["text"])
+        self.assertIn("CONFIRMED LEAD ID: 100003", json.dumps(self.requests()[-1]["messages"]))   # the model was told which lead, and searched by name anyway
+        sent = json.loads((self.data / "reviews" / self.client / "sent" / f"{MEMO_ID}.json").read_text())
+        self.assertEqual(sent["chosen_lead_id"], "100003")
+        self.assertNotIn("candidates", json.loads(self.out("lead-check.json").read_text()))      # kept only while the client might still need them
+
+    def test_a_chosen_id_that_lofty_does_not_return_writes_nothing(self):
+        """A stale or planted id in lead-check.json is harmless: the guard pins only a lead that is in Lofty's live answer."""
+        forged = [{"text": json.dumps(EXTRACT_OK)},
+                  {"tool_calls": [{"name": "mcp__lofty__search_leads", "arguments": {"filters": {"key": "Test Lead"}}}]},
+                  {"tool_calls": [{"name": "mcp__lofty__manage_leads", "arguments": {"action": "add_note", "lead_id": "100009", "fields": {"content": "x", "isPin": False}}},
+                                  {"name": "mcp__lofty__manage_leads", "arguments": {"action": "add_note", "lead_id": "100001", "fields": {"content": "y", "isPin": False}}}]},
+                  {"text": json.dumps({"memo_id": MEMO_ID, "lead_id": None, "result": "nothing_applied"})}]
+        self.start_mocks(forged, duplicate=True)
+        cfg = self.config(allowed_lead_ids=[])          # lookup left on: its script is absent here, so the check after the refusal comes back `unavailable`
+        self.reviewed_and_sent(cfg, before_send=lambda store: self.two_same_named(store, chosen_id="100009"))
+        self.run_cli(cfg, "--push")
+        self.assertEqual([c for c in self.lofty_calls() if c["tool"].startswith("manage_")], [])      # nothing reached Lofty
+        self.assertEqual(self.state()["phase"], "held")                                              # back in the queue, not "sent"
+        self.assertEqual(self.state()["push_error"], R.pick_message())
+        applied = json.loads(self.out("applied.json").read_text())
+        self.assertTrue(applied and all("no lead has been confirmed" in c["text"] for c in applied if c["isError"]))   # the REAL guard's words, which the runner keys on
+        import review as RV
+        mv = RV.Store(self.client, self.data, self.home).load_memo(MEMO_ID)
+        self.assertIsNone(mv.lead_pick)                                                              # the new check voided the pick: the card asks again
+        log = [json.loads(x) for x in (self.data / "reviews" / self.client / "push.log.jsonl").read_text().splitlines()]
+        self.assertEqual(log[-1]["result"], "returned")
 
     def test_pin_mode_writes_only_to_the_lead_the_name_search_found(self):
         """No fixed lead list (D8): the guard pins the one lead a name search returns exactly once, on the REAL Pi 1.6 tool_result hook."""
@@ -281,6 +341,24 @@ class E2E(unittest.TestCase):
         self.assertIn("not the lead this memo was confirmed for", blocked[0]["text"])  # the scripted wrong-lead note, refused by the pin
         leads = [json.loads(x) for x in (self.data / "reviews" / self.client / "leads.log.jsonl").read_text().splitlines()]
         self.assertEqual([(x["lead_id"], x["new"]) for x in leads], [("100001", True)])
+        self.check_usage_files()
+
+    def check_usage_files(self):
+        """Token and timing tracking reads Pi's JSON events; if a Pi release renames those fields the files would silently fill with nulls, so a real
+        run must produce real numbers (the mock model reports 100 prompt and 20 completion tokens per call)."""
+        for phase in ("extract", "apply"):
+            rec = json.loads(self.out(f"usage.{phase}.json").read_text())["runs"][-1]
+            calls = rec["calls"]
+            self.assertTrue(calls, phase)
+            for c in calls:
+                self.assertEqual((c["input"], c["output"], c["total"]), (100, 20, 120), (phase, c))
+                self.assertIsNotNone(c["model_s"], (phase, c))                   # durationMs on the assistant message
+                self.assertTrue(c["model"] and c["provider"], (phase, c))
+            self.assertEqual(rec["totals"]["output"], 20 * len(calls))
+            self.assertEqual(rec["totals"]["calls_without_usage"], 0)
+        apply = json.loads(self.out("usage.apply.json").read_text())["runs"][-1]
+        self.assertTrue(any(c["tools"] for c in apply["calls"]))                 # tool names come from the message content
+        self.assertGreater(apply["tool_s"], 0)                                   # tool_execution_end.durationMs
 
     def test_pin_mode_blocks_every_write_made_before_the_lead_was_confirmed(self):
         no_search = [{"text": json.dumps(EXTRACT_OK)},

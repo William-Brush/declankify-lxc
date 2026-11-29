@@ -248,6 +248,7 @@
     const rowId = row ? row.dataset.row : null;
     if (rowId && pending.has(rowId)) return;                            // this row is already waiting for its answer
     const isName = (form.elements.row_id || {}).value?.endsWith(':name:0');
+    const isPick = (form.elements.row_id || {}).value?.endsWith(':pick:0');          // which of several same-named leads (D14)
     const dir = what === 'accept' ? 'accept' : what === 'remove' ? 'cancel' : null;
     const recheck = row && row.querySelector('.item-flag');
 
@@ -261,10 +262,11 @@
       pending.delete(rowId);
       if (sheet && sheet.contains(form) && !sheet.open) form.remove();     // a submitted edit form: its card is re-rendered
       const err = swapCommon(doc);
-      swapCard(doc, card.dataset.memo, { rowId: isName ? null : rowId });
+      swapCard(doc, card.dataset.memo, { rowId: isName || isPick ? null : rowId });
       if (err) return toast({ kind: 'info', msg: err.textContent.trim(), ms: 6000 });
       const undo = () => {
-        const sel = isName ? `#m-${CSS.escape(card.dataset.memo)} .namefix-state form` : `[data-row="${CSS.escape(rowId)}"] [data-action="clear"]`;
+        const sel = isName ? `#m-${CSS.escape(card.dataset.memo)} .namefix-state form` : isPick ? `#m-${CSS.escape(card.dataset.memo)} .pick-state form`
+          : `[data-row="${CSS.escape(rowId)}"] [data-action="clear"]`;
         const el = $(sel); const f = el && (el.form || el.closest('form'));
         if (f) mark(f);
       };
@@ -273,7 +275,8 @@
       else if (what === 'fix' && isName) {
         const flagged = $$(`#m-${CSS.escape(card.dataset.memo)} .item-flag`).length;
         toast({ kind: 'edit', msg: flagged ? `Name fixed. ${flagged} item${flagged === 1 ? '' : 's'} still say${flagged === 1 ? 's' : ''} the old name.` : 'Name fixed.', undo, ms: 6500 });
-      } else if (what === 'fix') toast({ kind: 'edit', msg: 'Edit saved. Your version will be sent.', undo });
+      } else if (what === 'fix' && isPick) toast({ kind: 'accept', msg: 'Lead chosen. That one is used when you send.', undo });
+      else if (what === 'fix') toast({ kind: 'edit', msg: 'Edit saved. Your version will be sent.', undo });
       else if (what === 'clear') toast({ kind: 'info', msg: 'Undone. Back to look at.', ms: 2200 });
     } catch (err) {
       clearTimeout(slow);

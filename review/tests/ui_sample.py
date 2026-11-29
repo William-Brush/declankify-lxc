@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The review page on made-up data, for looking at it in a real browser (Playwright, or by hand). Standard library only.
 
-  python3 -I -B review/tests/ui_sample.py [--port 8765] [--scene base|some|all|recheck|queued|empty] [--data-dir EMPTY_DIR]
+  python3 -I -B review/tests/ui_sample.py [--port 8765] [--scene base|some|all|recheck|queued|empty|choose] [--data-dir EMPTY_DIR]
 
 It builds a sample data folder (a fresh temporary one unless --data-dir names an empty folder) and serves the REAL page
 (web.make_server: the same handler, headers, CSP and static files as production) on 127.0.0.1, with no sign-in (loopback only,
@@ -25,6 +25,7 @@ Scenes (for the screenshots): base (the above); some (one recording ready); all 
 recheck (the name fixed, so two items say "Still says …"); queued (everything sent: only "on its way"); empty (nothing held).
 """
 import argparse
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -50,7 +51,7 @@ FAILED = "DEMO-20261127-0900-100005"
 ON_ITS_WAY = "DEMO-20261128-0705-100008"
 MISSPELLED = "DEMO-20261128-0930-100006"
 PROPERTY = "DEMO-20261128-1115-100009"
-SCENES = ("base", "some", "all", "recheck", "queued", "empty")
+SCENES = ("base", "some", "all", "recheck", "queued", "empty", "choose")
 
 
 def _held(root, memo_id, received_at, pl, **state):
@@ -135,6 +136,11 @@ def build_ui_sample(root, scene: str = "base") -> Path:
     store.send(by="sample")
     store.add_mark(f"{EARLY}:lead:0", "accept", by="sample")
 
+    if scene == "choose":       # the name check found two leads called Test Testerson (made up: the sample has only the test lead): choose by address (D14)
+        cands = [{"id": "7001", "firstname": "Test", "lastname": "Testerson", "address": "1234 Test Ave, Albany, OR 07322"},
+                 {"id": "7002", "firstname": "Test", "lastname": "Testerson", "address": None}]
+        (root / "derived" / D.CLIENT / PROPERTY / "lead-check.json").write_text(json.dumps(
+            {"status": "several", "searched": {"firstname": "Test", "lastname": "Testerson"}, "n": 2, "named": 2, "candidates": cands, "checked_at": "2026-11-28T19:16:00+00:00"}))
     if scene == "some":
         accept_all(EARLY)
     elif scene == "recheck":

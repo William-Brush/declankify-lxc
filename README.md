@@ -114,7 +114,7 @@ A Proxmox LXC named `DeClankify` (Ubuntu 26.04 LTS, unprivileged, 2 cores, 4 GB 
 - `docker compose ps` shows `intake` as `healthy`. `docker compose exec intake python -c "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8000/healthz').read())"` prints `{"status":"ok"}`.
 - `grep -c UPLOAD_TOKEN_HASHES /opt/declankify/.env` shows the line exists (don't print its value in shared logs), it holds `rosse-realty:<64 hex>`, and the plaintext token is nowhere on disk.
 - Step 6: the upload returns 201, then 200 on repeat. The files appear under `/srv/declankify/buckets/rosse-realty/memos/<id>/` as `0644`, owned by 10002.
-- `docker image ls` shows `declankify/intake:0.1.0` and `declankify/pi:1.6.0`. Step 7 prints a reply from the local model.
+- `docker image ls` shows `declankify/intake:0.1.0` and `declankify/pi:1.7.0`. Step 7 prints a reply from the local model.
 - `touch /in/x` inside the agent container fails (read-only), and `touch /out/x` works.
 
 ## Not done here
@@ -125,7 +125,7 @@ A Proxmox LXC named `DeClankify` (Ubuntu 26.04 LTS, unprivileged, 2 cores, 4 GB 
 - `tailscale/tailscale` healthcheck variables (`TS_ENABLE_HEALTH_CHECK`, `TS_LOCAL_ADDR_PORT`) are taken from Tailscale's docs as remembered. They have not been run.
 
 ## Update later
-- **Pi:** bump `PI_VERSION` in `.env`, then run `docker compose --profile agents build agent`. Check `npm view @earendil-works/pi-coding-agent version` first. Pi releases roughly weekly; do not float.
+- **Pi:** bump `PI_VERSION` in `.env`, then run `docker compose --profile agents build agent`. Check `npm view @earendil-works/pi-coding-agent version` first. Pi releases roughly weekly; do not float. Before bumping, install the new version into an empty folder and run `runner/tests/test_runner_e2e.py` with `PI_BIN` pointing at it (13 tests: the guard, the tool list, the thinking level and the token tracking against a real Pi). 1.7.0 passed that on 2026-11-29; keep the previous image (`declankify/pi:<old>`) so a rollback is one line in `.env`.
 - **Tailscale:** bump `TAILSCALE_VERSION` in `.env`, then run `docker compose --profile ingress up -d`.
 - **Intake:**
   1. Edit the code.

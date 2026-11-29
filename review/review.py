@@ -60,6 +60,7 @@ EDITABLE = {
     "reminder": ("title", "message", "timedueby"),
 }
 NAME_ROW = "name:0"      # the lead's name is not a change sent to Lofty: it is who the changes are for, so it has its own id
+PICK_ROW = "pick:0"      # which of several same-named leads the client chose (decision D14): who the changes are for, like the name
 AFTER_PUSH = ("applying", "applied", "apply_failed")      # phases after the runner took a memo from the queue
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 SAMPLE_CLIENT = "demo"   # the only client slug the demo builder writes; its data is made up
@@ -171,6 +172,7 @@ class MemoView:
     blocking: list[str] = field(default_factory=list)   # the runner's reasons it could not take this memo on its own
     lead_check: dict | None = None    # the runner's Lofty name check (D13), only while it is about the name that will be used: {status, searched, n}
     lead_check_outdated: bool = False  # a check exists but was for another name (the name was fixed since): say Lofty checks at Send
+    lead_pick: dict | None = None     # the lead the client chose among several with this name (D14): that candidate {id, firstname, lastname, address}; only while it still stands
 
 
 @dataclass
@@ -399,11 +401,25 @@ class Store:
                     r.new_value = ev.get("new") if ev["mark"] == "change" else None
         if name_edit:
             self._recheck_after_name_fix(mv)
-        if held and not mv.queued:
+        if held:       # also while a Send is waiting: the runner reads the pick through this
             mv.lead_check, mv.lead_check_outdated = self._lead_check(out, first, last)
             if mv.push_error and mv.lead_check and mv.lead_check["status"] == "matched":
                 mv.lead_check = None       # the last Send found no single lead by this name: "Found in Lofty" beside that would contradict it
+            mv.lead_pick = self._lead_pick(marks.get(f"{memo_id}:{PICK_ROW}"), mv.lead_check)
         return mv
+
+    @staticmethod
+    def _lead_pick(mark: dict | None, lc: dict | None) -> dict | None:
+        """The client's choice among several same-named leads, valid only while it is about the check the card shows: that check is for the
+        name the memo will be sent under (a name fix hides it), it is the same check (`checked_at`: a new lookup voids the pick), it still
+        says `several`, and the chosen lead is still one of its candidates. The id comes from the client's own mark (reviews/, which no agent
+        container mounts), and the guard checks it again, live, at Send."""
+        if not mark or mark.get("mark") != "change" or not isinstance(mark.get("new"), dict) or not lc or lc.get("status") != "several":
+            return None
+        old, new = mark.get("old"), mark["new"]
+        if not isinstance(old, dict) or old.get("checked_at") != lc.get("checked_at") or not lc.get("checked_at"):
+            return None
+        return next((c for c in lc.get("candidates") or [] if c["id"] == str(new.get("id"))), None)
 
     @staticmethod
     def _lead_check(out: Path, first, last) -> tuple[dict | None, bool]:
@@ -416,9 +432,31 @@ class Store:
         norm = lambda v: " ".join(unicodedata.normalize("NFKC", str(v or "")).lower().split())   # noqa: E731  # the guard's own: NFKC, lower case, one space
         n = lc.get("n")
         if norm(s.get("firstname")) == norm(first) and norm(s.get("lastname")) == norm(last):
-            return {"status": lc["status"], "n": n if isinstance(n, int) and 0 <= n <= 1000 else 0,
+            cands = Store._candidates(lc.get("candidates")) if lc["status"] in ("matched", "several") else []
+            named = lc.get("named")
+            return {"status": lc["status"], "n": n if isinstance(n, int) and 0 <= n <= 100000 else 0,
+                    "named": named if isinstance(named, int) and 0 <= named <= 100000 else len(cands),
+                    "checked_at": str(lc.get("checked_at") or ""), "candidates": cands,
                     "searched": {"firstname": str(s.get("firstname") or ""), "lastname": str(s.get("lastname") or "")}}, False
         return None, lc["status"] != "unavailable"
+
+    @staticmethod
+    def _candidates(raw) -> list[dict]:
+        """The runner's validated candidate list, checked again before the page shows or trusts it: anything unexpected drops the whole list."""
+        if not isinstance(raw, list) or len(raw) > 10:
+            return []
+        out = []
+        for c in raw:
+            if not isinstance(c, dict) or set(c) != {"id", "firstname", "lastname", "address"}:
+                return []
+            cid, fn, ln, ad = c["id"], c["firstname"], c["lastname"], c["address"]
+            if not (isinstance(cid, str) and re.fullmatch(r"[0-9]{1,16}", cid) and isinstance(fn, str) and isinstance(ln, str)
+                    and len(fn) <= 60 and len(ln) <= 60 and (ad is None or (isinstance(ad, str) and 0 < len(ad) <= 260))):
+                return []
+            if any(unicodedata.category(ch) in ("Cf", "Cc", "Zl", "Zp") for ch in fn + ln + (ad or "")):
+                return []
+            out.append({"id": cid, "firstname": fn, "lastname": ln, "address": ad})
+        return out
 
     @staticmethod
     def _recheck_after_name_fix(mv: MemoView) -> None:
@@ -556,7 +594,7 @@ class Store:
             return out
         for f in sorted(self.reviews.glob("*.jsonl")):
             mv = self.load_memo(f.stem)
-            live = ({r.id for r in mv.rows} | {f"{f.stem}:{NAME_ROW}"}) if mv else set()
+            live = ({r.id for r in mv.rows} | {f"{f.stem}:{NAME_ROW}", f"{f.stem}:{PICK_ROW}"}) if mv else set()
             for row_id, ev in self.read_marks(f.stem).items():
                 if row_id not in live and ev["mark"] != "clear":
                     out.append({"row_id": row_id, "mark": ev["mark"], "at": ev["at"]})
@@ -619,6 +657,10 @@ class Store:
             if mark not in ("change", "clear"):
                 raise ReviewError("a name can only be changed (or the change undone)")
             return self.add_name(str(row_id)[: -len(NAME_ROW) - 1], new, clear=(mark == "clear"), by=by, now=now)
+        if str(row_id).endswith(":" + PICK_ROW):
+            if mark not in ("change", "clear"):
+                raise ReviewError("a lead can only be chosen (or the choice undone)")
+            return self.add_pick(str(row_id)[: -len(PICK_ROW) - 1], new, clear=(mark == "clear"), by=by, now=now)
         mv, row = self.find_row(row_id)
         resulting, checks = None, []
         if mark == "change":
@@ -667,6 +709,37 @@ class Store:
         event = {"type": "mark", "row_id": f"{memo_id}:{NAME_ROW}", "memo_id": memo_id, "kind": "name",
                  "mark": "clear" if clear else "change", "old": mv.heard, "new": resulting, "checks": [], "memo_phase": mv.phase,
                  "lofty": "not_sent", "effect": "decides who Send writes to", "by": by,
+                 "at": (now or now_utc()).isoformat(timespec="microseconds")}
+        self._append(memo_id, event)
+        return event
+
+    def add_pick(self, memo_id: str, new: dict | None, clear: bool = False, by: str | None = None, now: datetime | None = None) -> dict:
+        """Choose (or undo the choice of) which lead Send writes to, when the name search found several (decision D14). `new` is {"cand": index
+        into the card's candidate list}. The mark stores the lead id itself (this tree is never mounted into an agent) and the check it was made
+        from, so a new lookup, a name fix or a changed list voids it. The guard checks the id again, live, at Send."""
+        mv = self.load_memo(memo_id) if SAFE_ID.match(memo_id) else None
+        if mv is None:
+            raise ReviewError("unknown row")
+        if mv.phase != "held":
+            raise ReviewError("that recording is no longer waiting")
+        if mv.queued:
+            raise ReviewError("that recording is on its way to Lofty")
+        lc = mv.lead_check
+        resulting, old = None, None
+        if clear:
+            old = {"checked_at": (lc or {}).get("checked_at")}
+        else:
+            if not lc or lc.get("status") != "several" or not lc.get("candidates"):
+                raise ReviewError("there is no list of leads to choose from")
+            idx = (new or {}).get("cand")
+            if isinstance(idx, bool) or not isinstance(idx, int) or not 0 <= idx < len(lc["candidates"]):
+                raise ReviewError("that lead is not in the list")
+            cand = lc["candidates"][idx]
+            resulting = {"id": cand["id"], "cand": idx}
+            old = {"searched": lc["searched"], "checked_at": lc["checked_at"]}
+        event = {"type": "mark", "row_id": f"{memo_id}:{PICK_ROW}", "memo_id": memo_id, "kind": "pick",
+                 "mark": "clear" if clear else "change", "old": old, "new": resulting, "checks": [], "memo_phase": mv.phase,
+                 "lofty": "not_sent", "effect": "decides which lead Send writes to", "by": by,
                  "at": (now or now_utc()).isoformat(timespec="microseconds")}
         self._append(memo_id, event)
         return event
