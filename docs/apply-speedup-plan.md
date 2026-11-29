@@ -1,81 +1,81 @@
 # Plan: make Send land in Lofty fast (apply speed-up)
 
-Branch: `feature/apply-speedup` (cut from `dev`). Status: DRAFT 1, waiting for an Opus review, then Will's go. Nothing here is built.
-**Will, 2026-11-29: "number 3 is not possible"** (his suggestion 3, applying memos in parallel = A3.2 below). A3.2 is therefore OUT of scope; it stays in the text only as the record of what was proposed. Whether A3.1 (Send and extraction overlapping) is also affected depends on why 3 is impossible: not yet answered.
+Branch: `feature/apply-speedup` (cut from `dev`). Status: DRAFT 2, revised after an independent Opus review (2026-11-29); waiting for Will's go. Nothing here is built.
+Will, 2026-11-29: parallel applies (his suggestion 3, "A3.2" in draft 1) are not possible. They are out. The review also dropped "A3.1" (two services); see the queue fix below.
 
 ## Problem (measured 2026-11-28, Will's two memos)
 Will pressed "Run queued changes now" at about 6:00:20 PM Pacific with two memos waiting. The tasks landed in Lofty at 6:02:00 and 6:03:43 PM; the runner finished at 6:03:59. Total 3 min 36 s.
-The runner journal and the two `apply.events.jsonl` files show where it went (UTC, `derived/rosse-realty/<memo>/`):
+From the runner journal and the two `apply.events.jsonl` files (`derived/rosse-realty/<memo>/`):
 
 | | Memo 1 (5 model turns) | Memo 2 (6 model turns) |
 |---|---|---|
 | Reading (search lead, notes, tasks) | 20 s | 20 s |
-| First `manage_tasks create`, REJECTED by the guard, then redone | 39 s lost | 21 s lost |
+| First `manage_tasks create`, REFUSED by the guard, then redone | 39 s lost | 21 s lost |
 | The task write that worked | 35 s | 12 s |
 | Final report message | 46 s | 15 s |
 | Model time, total | 139.7 s | 68.1 s |
 
-Model time was 207.8 s of 216.5 s wall: 96 percent. Lofty calls take well under a second; the rest is container start. The two memos ran one after the other.
+Model time was 207.8 s of 216.5 s wall (96 percent). Lofty calls take well under a second. The memos ran one after the other, as the code does today (one flock; `push()` is a plain loop).
 
-## Verified facts
-- **Why the first write fails.** Lofty's `manage_tasks` tool schema (read live, 2026-11-29, shape only) has an OPTIONAL `kind` property (enum `task` | `showing`, default `task`; `required` is only `action`). The model passes `kind: "task"`. `lofty-guard.js` refuses any top-level key outside `TOP_LEVEL_KEYS = ["action","lead_id","leadId","ids","fields"]` (line 30, checked at line 110), so the call returns "manage_tasks.create may not use: kind"; the model redoes it without. `lofty-mapping.md` never mentions `kind`. `manage_leads` has no `kind`.
-- **The final report is mostly not needed.** In `Runner.apply` (`run_memos.py`) what reached Lofty is judged from the tool-call log. The report is read for: `already_applied` (only when NO write happened and the report says `nothing_applied` with "already applied"), `lead_id_from(report, calls)` (falls back to the first successful write), and the wording of the digest. The last turn costs 15 to 46 s, mostly reasoning tokens (1,558 of 1,852 output tokens in memo 1).
-- **One runner at a time.** `declankify-runner@.service` is a oneshot started by three triggers (memo-landed path unit, Send path unit, 5-minute sweep timer). `main()` takes a `flock` on `derived/<client>/.runner.lock`, then `push()` (sends, oldest first, one agent run per memo, in a plain loop) and then `run_pending()` (extraction). So a memo that lands during a 3.5-minute Send waits for it; whether systemd re-triggers the path unit when the service finishes, or the memo waits for the next 5-minute sweep, has NOT been measured.
-- **A shared guard config.** `write_guard()` writes ONE file, `pi/agent-<client>/lofty-guard.json`, per apply (the reviewed name, the allowed tools and fields). The guard reads it once at session start (`loadConfig`, default path, or the env var `LOFTY_GUARD_CONFIG`, `lofty-guard.js:138`). Two applies at once would overwrite each other's name: a lead-pinning mix-up. This is the main reason "just use threads" is unsafe.
-- **The model server scales almost linearly.** Measured 2026-11-29 on the real vLLM box with a generic prompt (300 tokens): 1 stream 42.6 tok/s; 2 streams 38.3 and 38.1 each (76.2 total); 4 streams about 35.5 each (141.8 total). So two memos at once cost each only about 10 percent more time.
-- **CT110 is small.** 4 CPUs, 4 GB RAM (456 MB used, 3.6 GB available). The agent service is limited to 1 GB and 1 CPU per container; review 256 MB, tailscale 256 MB.
-- The skill's source of truth is `projects/DeClankify/memo-to-json-flow/lofty-mapping.md`; `./sync-skill.sh` copies it into `pi/client-template/skills/memo-to-lead/` (`--check` fails if stale); `install-agent-home.sh` puts it in the agent home.
-- Will pinned thinking to medium for both runs and said less thinking caused errors. This plan does not touch it.
+## Verified facts (code, live schema, and two tests on CT110)
+- **Why the first write fails.** Lofty's `manage_tasks` schema (read live, 2026-11-29, shape only): `kind` is OPTIONAL (enum `task` | `showing`, default `task`); `required` is only `action`. The model passes `kind: "task"`. `lofty-guard.js` refuses any top-level key outside `TOP_LEVEL_KEYS = ["action","lead_id","leadId","ids","fields"]` (line 30, checked at 110). `lofty-mapping.md` never mentions `kind`.
+- **What reads the model's final report.** `Runner.apply`: `already_applied` (only when nothing was written and the report says `nothing_applied` with "already applied"), `lead_id_from(report, calls)` for `leads.log`, and `review/review.py:362` (the page groups cards by the report's `lead_id`, falling back to the calls). The digest comes from the call log. Nothing reads `applied`, `skipped` or `notes_for_review`. `apply()` never deletes an old `apply-report.json`, so an unparsable reply leaves the previous run's report in place.
+- **Pi 1.6.0 cannot end a run after the last write without another model turn.** `terminate` applies only to a blocked call or a tool's own result and needs every result in the batch to terminate; `tool_result` cannot terminate; `ctx.abort()` works but yields `stopReason: aborted`, which the runner maps to `apply_failed` (`extensions.md`, `run_memos.py:388`).
+- **Order inside one runner run.** `main()` calls `push()` first, then `run_pending()`, which lists memos AFTER the sends finish. So a memo that lands during a Send is extracted right after it, in the same run (my draft-1 claim that it would wait for a sweep was wrong).
+- **The real gap: a Send pressed during extraction.** `push()` runs only at the start of a run. **Tested on CT110 with throwaway units** (2026-11-29, real units untouched): a `PathChanged=` path unit (what `declankify-send@.path` uses) LOSES a change that happens while its oneshot service is running (1 start for 2 changes); a `DirectoryNotEmpty=` path unit starts the service again right after it ends (2 starts, the second run saw the new file). So a Send pressed while a memo is being extracted waits for the whole extraction and then for the 5-minute sweep timer (`OnUnitInactiveSec=5min`, counted from the end of the run).
+- **Why two services would be unsafe (the review's blocking issues).** `pending()` treats any memo in phase `applying` as a crashed run and `process()` marks it `apply_failed` (`run_memos.py:262-263, 286-288`): an extraction running under its own lock would overwrite a live Send's state. `--approve` also runs an apply and writes the one shared `lofty-guard.json`. Splitting locks needs more care than it is worth.
+- **vLLM scales almost linearly, for the record:** 1 stream 42.6 tok/s; 2 streams 38.3 each; 4 streams about 35.5 each. Not used, because parallel applies are ruled out.
+- The skill's source is `projects/DeClankify/memo-to-json-flow/lofty-mapping.md`; `./sync-skill.sh` copies it into `pi/client-template/skills/memo-to-lead/`; `install-agent-home.sh` puts it in the agent home. A skill change reaches the live client's next Send at once: deploy when the queue is empty.
+- Will pinned thinking to medium for both runs. This plan does not touch it.
 
-## Phase A: remove waste, keep the model (low risk)
+## Phase A: remove waste, keep the model
 
-### A1. Stop the rejected first write
-Two parts, both small:
-1. `lofty-mapping.md`: say "Do not pass `kind` to `manage_tasks`; it defaults to a task."
-2. The guard tolerates exactly one thing: `kind: "task"` on `manage_tasks` (any action it already allows, i.e. `create`). `kind: "showing"`, any other value, and `kind` on any other tool stay refused. The model keeps seeing `kind` in the tool schema, so the skill text alone may not hold; the narrow, value-pinned tolerance removes the failed turn for good. New guard tests for both directions.
-Expected saving: 21 to 39 s per memo that has a reminder.
+### A1. Stop the refused first write (do first)
+1. `lofty-mapping.md`: "Do not pass `kind` to `manage_tasks`; it defaults to a task."
+2. Guard: an exact-value allow, not stripping: `kind` is accepted only when `tool === "manage_tasks" && action === "create" && input.kind === "task"` (strict `===`). Everything else stays refused: `"showing"`, `"Task"`, `"task "`, arrays, objects, null, numbers, `kind` on `manage_leads`, `kind` inside `fields` (already refused by the fields allow-list). Allowing keeps `applied.json` honest (stripping an input may or may not be logged before the change).
+3. Guard tests (Node): `kind:"task"` on `manage_tasks.create` passes; on `manage_leads` refused; next to `confirm_token` refused; a write to the wrong lead carrying `kind:"task"` still refused on the lead; `null`, a number and `"Task"` refused; `kind:"task"` with no lead id still refused. The existing 41 stay green.
+Expected saving: 21 to 39 s per memo with a reminder (about 60 s on the measured pair, so 216 s becomes about 2.6 min).
 
-### A2. Make the last turn cheap
-- `lofty-mapping.md`: when the apply wrote at least one thing, the last message is the single JSON `{"result":"applied"}` (or `partial`); the full report is only asked for when nothing was written (`nothing_applied`, with the reason: this feeds `already_applied` and the digest).
-- Runner: `applied` / `blocked_or_failed` lists for the digest come from the call log, not the report; `lead_id` from the successful writes (already the fallback).
-- Whether the model then thinks less in that turn is unknown: measure it (see the bench). If it does not, A2 is dropped rather than forced.
-Expected saving: 15 to 45 s per memo, if it works.
+### A2. The last turn: a bench-only experiment, not a build
+Skill text only: when something was written, reply with just `{"result":"applied"}`; the full report only for `nothing_applied`. A one-word reply may not shorten the reasoning (medium thinking is not driven by reply length). Measure it on the bench; keep it only if the numbers show a gain. No early-stop (abort) logic: Phase B makes it unnecessary. If kept: `apply()` deletes any old `apply-report.json` first, and the page's lead grouping and `log_lead` are tested with the short report.
 
-### A3. Stop waiting in line (A3.2 dropped by Will; A3.1 pending his answer)
-1. **Split Send from extraction.** New unit `declankify-send@.service` runs `run_memos.py --client X --push` under its own lock `.send.lock`; `declankify-runner@.service` runs extraction only (new flag), under `.runner.lock`. The send path unit starts the send service; the memo-landed path and the sweep start the runner service. A Send no longer blocks a new memo and the other way round. Plain `run_memos.py --client X` (no flags) keeps doing both, for manual use. `--retry`, `--approve`, `--lookup` need a decision on which lock they take.
-2. **[DROPPED by Will, 2026-11-29] Parallel sends, bounded.** `push()` uses a small worker pool (default 2, a client-config key `send_workers`), one apply per memo. This needs a PER-RUN guard config: `write_guard` writes `guards/<memo_id>.json` in the agent home and the run gets `LOFTY_GUARD_CONFIG=/home/pi/.pi/agent/guards/<memo_id>.json` (env pass-through in `agent-batch.sh`, `-e`, validated like the memo id). Per-memo state files are already separate; `leads.log.jsonl` and `push.log.jsonl` are appended one short line at a time. Old guard files are deleted after the run.
-Expected: two memos take about as long as the slower one (about 1 min after A1 and A2 instead of 3.6 min), and a memo recorded during a Send is extracted at once.
+### A3. The queue fix (replaces two services and parallel sends)
+One lock, as today. Two changes:
+1. `run_pending()` calls `push()` before each memo and once more at the end, looping until the outbox is empty. A Send pressed during extraction then waits for at most one memo's extraction, not the whole backlog.
+2. `declankify-send@.path` uses `DirectoryNotEmpty=` (tested above) so a press during a run re-triggers the service when the run ends. First guard the case where `push()` cannot drain the outbox (`RV is None`, `run_memos.py:499-502`: files stay forever, which would re-trigger until systemd's start limit trips): fail loudly instead, and set `StartLimit*` deliberately. The sweep timer stays as a fallback.
+Expected: a Send pressed while a memo is being extracted starts within about one memo's extraction (50 to 90 s) instead of the extraction plus up to 5 minutes. Send time itself does not change.
 
-### The test bench
-A real-model, fake-Lofty bench so these changes are measured without touching the client's Lofty or the live queue: the existing `runner/tests/mock_lofty_mcp.py` (extended to mirror the real `manage_tasks` schema including `kind`) as the MCP server, the real model on the vLLM box, the real Pi image, the same prompt files, the same payload. Measure turns, tokens and seconds per memo before and after A1/A2, and two memos at once. A final confirmation on the real Lofty needs Will's OK (one synthetic memo about the test lead, clearly labelled, which appears in the live queue until sent).
+### Also
+- The apply timeout (`run_agent`, `run_memos.py:159-160`) kills the docker client and leaves the container running. Give the apply container a fixed name and remove it on timeout, as the name check does.
+- Log timings per memo (turns, output tokens, model seconds, Lofty seconds) in `state.json` or the journal, so the next slowdown is read, not reconstructed.
 
-## Phase B: no model at Send (decide after Phase A is measured)
-The runner's code (the `lead-lookup.mjs` pattern: a fixed script in the agent container speaking MCP to the same server with the same token) would make the writes itself from the reviewed `payload.apply.json`: find the lead with the guard's own rule, read the lead and its notes/tasks, skip if a `[memo <id>]` tag exists, then add the note, properties and tasks. About 8 HTTP calls, so seconds, not minutes. What `lofty-mapping.md` asks of the model and how mechanical it is:
-- Mechanical: lead search (done), the idempotency tag check, task content format, property field mapping and the `propertyType` allow-list, note content and the 2,000-character split, `isPin: false`, `assignedRole: "Agent"`, retry-once-with-`ids` for a rejected lead id.
-- Judgement or unconfirmed: "only fill what Lofty does not hold, never overwrite" for phone, email and address (needs a deterministic rule), what to put in the note for buy-side properties and fields with no Lofty home ("the agent's own words only"), and whether `phones` replaces or adds (unconfirmed in the skill).
-- It reverses D7 for writes (not only reads). The guard would still run its `decide()` on every call.
-- Rough size: a few hundred lines plus tests, a shadow mode that runs the model path and the script on the test lead and compares what each would write, and a real-Lofty verification.
-Recommendation: do Phase A first. After A1 to A3 the wait for two memos is about a minute; Phase B would make it seconds, at the cost of owning the mapping rules in code. Revisit with the measured numbers.
+## The test bench (needed for A1 and A2 numbers)
+`runner/tests/mock_lofty_mcp.py` is loose (`additionalProperties: true`, one-line descriptions, a lead named "Test Lead"): it cannot reproduce the `kind` failure. Extend it to serve Lofty's real tool names, schemas and descriptions (the shape is readable from the live `tools/list`; no lead data), realistic result shapes and pin mode. Run it with `agent_local.py` and a local Pi binary pointed at the real vLLM (no docker, no CT110); if it runs on CT110 it needs its own agent home whose `mcp.json` points at the mock (the live one reaches real Lofty). Turn times vary a lot (15 to 46 s), so run at least 5 memos per variant (before / A1 / A1+A2) before trusting a number. A last confirmation on the real Lofty needs Will's OK (one labelled synthetic memo about the test lead; it sits in the live queue until sent).
+
+## Phase B: no model at Send (the only large win left)
+After A1 the Send of two memos is about 2.6 min; with B it is about 10 to 20 s (container start plus about 8 Lofty calls per memo). A fixed script in the agent container (the `lead-lookup.mjs` pattern, same MCP endpoint and token) would make the writes from the reviewed `payload.apply.json`, reusing the guard's `decide()` and `consider()` for every call. It needs a D7 amendment for WRITES (D13 covered one read).
+What `lofty-mapping.md` asks of the model, and the points the first draft missed:
+- Mechanical: lead search (done), task content format, property field mapping and the `propertyType` allow-list, `isPin: false`, `assignedRole: "Agent"`.
+- Underspecified or judgement: the 2,000-character limit must include the ` [memo <id>]` tag and the skill gives no rule for where to cut; a note is assembled from several sources (buy-side lines, `daysonmarket`, a style outside the list, a second phone number); "retry once with `ids` when the error names the argument" means reading error text; "use the schema's name if the filter is named differently"; "only fill what Lofty does not hold, never overwrite" for phone, email, address needs a deterministic rule; whether `phones` replaces or adds is unconfirmed.
+- Step 3 (is this memo already applied?) must read tasks too (`search_tasks`), though step 2 lists only activities.
+- An idempotency hole that exists today: the tag check is all-or-nothing. If the note lands and a task fails, a rerun sees the tag and skips the task forever. Per-item tag checks would close it.
+Validation: SHADOW mode that writes nothing. On every real Send the script computes its call list as a dry run and diffs it against the model's `applied.json`. Do not run both paths against Lofty. Cut over per item type only after the diffs are clean on real memos.
+Order: start the dry-run work alongside A1, not after A2 (A2 only if Phase B is rejected).
 
 ## Risks
-- A1 loosens the guard by one value-pinned key. Mitigation: narrow rule, tests for every other `kind` use, the guard stays the lock.
-- A3.2 concurrency touches the safety-critical path (the guard config per run) and shared files. A bug here could pin the wrong lead. Mitigation: per-run config files, a test that two concurrent runs never see each other's name, default workers 2, `send_workers: 1` restores today's behaviour.
-- CT110 memory: 2 agent containers at 1 GB each on a 4 GB machine that already runs review, intake and tailscale.
-- A2 may not shorten the reasoning; it is measured before it is kept.
-- The systemd behaviour of path units while the service runs is assumed, not measured.
+- A1 loosens the guard by one value-pinned key. Mitigation: exact `===` match, the tests above, the guard stays the lock.
+- A3 changes how the runner is triggered on a live client's machine. Mitigation: tested on CT110 with throwaway units first; the sweep timer remains; a hot-loop guard.
+- Phase B moves writes from the model to code: a mapping bug writes wrong data to a real CRM. Mitigation: guard on every call, shadow mode first, test lead first, a config switch per client back to the model path.
+- A skill change reaches the live client's next Send at once.
 
 ## Tests
-- Guard (Node): `kind: "task"` allowed on `manage_tasks.create` only; `kind: "showing"`, a non-string, an array, `kind` on `manage_leads`, and extra keys next to `kind` all refused; the existing 41 stay green.
-- Runner (Python): per-memo guard files; two concurrent applies with different names each get their own config and pin their own lead; one failing memo does not stop the other; `send_workers: 1` is sequential; the digest is the same with and without the model's report; `already_applied` still works when the model reports it; old guard files removed; lock behaviour of the two services.
-- Systemd: unit files checked with `systemd-analyze verify`; a manual test on CT110 that a Send and an extraction really overlap.
-- Bench numbers before and after, recorded in this file.
+- Guard: the A1 cases. Runner: a Send arriving mid-extraction is pushed before the next memo; the loop drains the outbox; `RV is None` fails loudly; an unparsable reply leaves no stale `apply-report.json`; the page groups by lead correctly with the short report; the apply container is removed on timeout; timings are recorded. Systemd: the `DirectoryNotEmpty=` unit verified (`systemd-analyze verify`) and a real overlap test on CT110. Bench numbers before and after, recorded here.
 
 ## Order
-0. Bench on the mock Lofty and the real model: confirm the 'before' numbers and the `kind` failure.
-1. A1 (skill + guard + tests). 2. A2 (measure; keep only if it helps). 3. A3.1 (split services). 4. A3.2 (per-run guard config, then the worker pool). 5. Real confirmation with Will's OK. 6. Decision log entry (D14), docs, merge to `dev`, deploy only on Will's go.
+Bench (confirm the numbers and the `kind` failure) -> A1 -> A3 queue fix -> Opus review of the build -> deploy (tag, rollback tag, queue empty) -> Phase B dry-run shadow (started alongside A1) -> A2 only if Phase B is rejected -> decision entry D14.
 
 ## Decisions for Will
-1. Allow the guard to accept `kind: "task"` on `manage_tasks` (narrow), as well as the skill text?
-2. Two workers by default for parallel sends (your model box measured about 10 percent slower per stream at two)?
-3. OK to run ONE synthetic, labelled test memo on the real Lofty test lead at the end to confirm?
-4. Phase B: wait and decide after seeing Phase A's numbers.
+1. A1: the exact-value guard allow for `kind: "task"` plus the skill text. (Reviewer and I: yes.)
+2. The queue fix (push between memos; `DirectoryNotEmpty=`). (Yes.)
+3. Phase B in principle: a fixed script, no model, writes to Lofty at Send, the guard on every call, starting with a dry run that writes nothing. This amends D7 for writes.
+4. One labelled synthetic memo on the real test lead for the final check, after the bench and A1.
