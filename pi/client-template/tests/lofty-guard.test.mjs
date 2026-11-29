@@ -1,7 +1,7 @@
 // node --test pi/client-template/tests/lofty-guard.test.mjs   (Node 22+, no dependencies)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decide, leadIdsIn, consider, loadConfig, isNameSearch, nameMatches, leadIdOf } from "../extensions/lofty-guard.js";
+import { decide, leadIdsIn, consider, loadConfig, isNameSearch, nameMatches, leadIdOf, singleName } from "../extensions/lofty-guard.js";
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -258,6 +258,11 @@ test("nameMatches and leadIdOf: the one rule", () => {
   assert.equal(nameMatches(lead(1, "Test", "Other"), n), false);
   assert.equal(nameMatches(lead(1, "Test", "Anything"), { firstname: "Test", lastname: null }), true);
   assert.equal(nameMatches(lead(1, "Test", "Testerson"), { firstname: "" }), false);
+  // one name only: it may be the first OR the last name ("Testerson" for Test Testerson, Will 2026-11-29)
+  assert.equal(nameMatches(lead(1, "Test", "Testerson"), { firstname: "Testerson", lastname: null }), true);
+  assert.equal(nameMatches(lead(1, "Test", "Testerson"), { firstname: " TESTERSON ", lastname: "" }), true);
+  assert.equal(nameMatches(lead(1, "Test", "Testerson"), { firstname: "Testers", lastname: null }), false);
+  assert.equal(nameMatches(lead(1, "Test", "Testerson"), { firstname: "Testerson", lastname: "Test" }), false);   // two names: still in order
   assert.equal(leadIdOf({ leadId: 5 }), "5");
   assert.equal(leadIdOf({ id: "7" }), "7");
   assert.equal(leadIdOf({ leadId: 9007199254740993 }), null);
@@ -288,3 +293,29 @@ test("total is read from the text copy when the structured copy has none", () =>
   assert.equal(s.pinned, null);
 });
 test("leadIdOf trims, so a padded id compares like the plain one", () => assert.equal(leadIdOf({ leadId: " 7002 " }), "7002"));
+
+// ---- one name only (Will, 2026-11-29: the memo said "Testerson" and the lead is Test Testerson) ----
+const oneNameCfg = () => ({ ...pinCfg(), leadName: { firstname: "Testerson", lastname: null } });
+test("one name: a plain search for it pins the one lead whose LAST name it is", () => {
+  assert.equal(see({ filters: { key: "Testerson" } }, [lead(5001, "Test", "Testerson")], { c: oneNameCfg() }).pinned, "5001");
+});
+test("one name: two leads carrying it (first or last) pin nothing", () => {
+  assert.equal(see({ filters: { key: "Testerson" } }, [lead(5001, "Test", "Testerson"), lead(5002, "Testerson", "Smith")], { c: oneNameCfg() }).pinned, null);
+});
+test("one name: a lead where it is neither first nor last name pins nothing", () => {
+  assert.equal(see({ filters: { key: "Testerson" } }, [lead(5001, "Test", "Testersonn")], { c: oneNameCfg() }).pinned, null);
+});
+test("one name: the apply step may never write firstName or lastName (it would rename the lead)", () => {
+  const c = oneNameCfg(), s = see({ filters: { key: "Testerson" } }, [lead(5001, "Test", "Testerson")], { c });
+  assert.equal(singleName(c), true);
+  for (const f of [{ firstName: "Testerson" }, { lastName: "X" }, { firstName: "A", phones: ["1"] }]) {
+    assert.match(decide("mcp__lofty__manage_leads", { action: "update", ids: ["5001"], fields: f }, c, s), /only one name was given/, JSON.stringify(f));
+  }
+  assert.equal(decide("mcp__lofty__manage_leads", { action: "update", ids: ["5001"], fields: { phones: ["1"] } }, c, s), null);   // a phone is still fine
+  assert.equal(decide("mcp__lofty__manage_leads", note("5001"), c, s), null);
+});
+test("two names, or a fixed list: name fields stay allowed as before", () => {
+  assert.equal(singleName(pinCfg()), false);
+  assert.equal(singleName(cfg()), false);
+  assert.equal(run("manage_leads", { action: "update", lead_id: "100001", fields: { firstName: "A" } }), null);
+});

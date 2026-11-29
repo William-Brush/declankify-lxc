@@ -93,7 +93,7 @@ def setUpModule():
     try:
         from playwright.sync_api import sync_playwright
         PW = sync_playwright().start()
-        BROWSER = PW.chromium.launch()
+        BROWSER = (PW.webkit if os.environ.get("QA_ENGINE") == "webkit" else PW.chromium).launch()   # QA_ENGINE=webkit: Safari's engine
     except Exception as exc:              # no playwright, no Chromium (CT110): skip cleanly
         if PW:
             try:
@@ -810,6 +810,48 @@ class Flows(UI):
         Touch(page).drag(195, 120, 0, dy=-300, steps=8)
         page.wait_for_timeout(300)
         self.assertEqual(page.evaluate("scrollY"), y0, "the page behind an open sheet must not scroll")
+
+    def test_edit_sheet_sits_on_top_of_the_on_screen_keyboard(self):
+        # Headless browsers have no on-screen keyboard, so visualViewport is replaced by a stand-in we can shrink the way iOS Safari
+        # does: the page (layout viewport) keeps its height, only the visible part shrinks and pans. This checks OUR math and wiring;
+        # whether real iOS reports these numbers is only shown on a real iPhone (Will, 2026-11-29).
+        FAKE_VV = """(() => {
+          const vv = new EventTarget();                                   // height read live: WebKit's innerHeight is not final yet here
+          let kb = 0;
+          Object.defineProperty(vv, 'height', { get: () => innerHeight - kb });
+          Object.assign(vv, { offsetTop: 0, offsetLeft: 0, pageTop: 0, pageLeft: 0, scale: 1 });
+          Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true });
+          window.__kb = (h, top = 0) => { kb = h; vv.offsetTop = top; vv.dispatchEvent(new Event('resize')); };
+        })();"""
+        s = self.serve("base")
+        ctx = self.context()
+        ctx.add_init_script(FAKE_VV)
+        page = self.open(s, ctx=ctx)
+        settled = lambda: self.until(lambda: page.evaluate("(() => { const d = document.querySelector('dialog.sheet[open]'); return !!d && d.getAnimations().every((a) => a.playState === 'finished'); })()"),
+                                     msg="sheet open and its animation finished")
+        page.locator(f"{sel(rid(PROPM, 'property'))} summary").click()
+        settled()                                                        # the slide-up animation (transform) has finished
+        bottom_at = lambda want, msg: self.until(lambda: abs(rect()[1] - want) <= 1, msg=f"{msg} (sheet bottom {rect()[1]}, want {want})")
+        rect = lambda: page.evaluate("(() => { const r = document.querySelector('dialog.sheet').getBoundingClientRect(); return [r.top, r.bottom]; })()")
+        self.assertAlmostEqual(rect()[1], 844, delta=1, msg="no keyboard: the sheet sits on the bottom edge as before")
+        page.evaluate("__kb(336)")                                       # an iPhone keyboard with its suggestion bar: 336 px
+        bottom_at(844 - 336, "the sheet's bottom is on the keyboard's top edge")
+        self.assertGreaterEqual(rect()[0], 0, "the whole sheet is on screen")
+        self.assertTrue(page.evaluate("(() => { const f = document.activeElement, r = f.getBoundingClientRect(); return document.querySelector('dialog.sheet').contains(f) && r.bottom <= 508 && r.top >= 0; })()"),
+                        "the focused field is visible above the keyboard")
+        page.evaluate("__kb(336, 120)")                                  # iOS panned the visible area down by 120 px
+        bottom_at(120 + 844 - 336, "the sheet follows the visible area when iOS pans it")
+        page.evaluate("__kb(0)")                                         # keyboard closed
+        bottom_at(844, "keyboard closed: back on the bottom edge")
+        self.assertEqual(page.evaluate("document.querySelector('dialog.sheet').getAttribute('style') || ''").strip(), "", "no placement left behind")
+        page.evaluate("__kb(336)")
+        bottom_at(844 - 336, "keyboard up again")
+        page.keyboard.press("Escape")
+        page.wait_for_selector("dialog.sheet[open]", state="detached")
+        self.assertEqual(page.evaluate("document.querySelector('dialog.sheet').getAttribute('style') || ''").strip(), "", "closing clears the placement")
+        page.locator(f"{sel(rid(PROPM, 'property'))} summary").click()   # opens again in the right place, keyboard still up
+        settled()
+        bottom_at(844 - 336, "reopened with the keyboard up: above it at once")
 
     def test_edit_sheet_save_posts_fix_with_long_text_and_datetime(self):
         s = self.serve("base")
