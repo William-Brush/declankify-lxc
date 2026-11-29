@@ -1,0 +1,248 @@
+// node --test pi/client-template/tests/lead-lookup.test.mjs   (Node 22+, no dependencies)
+// lead-lookup.mjs against a local fake of Lofty's MCP server over real HTTP: JSON and SSE replies, a session id, errors, a hang, hostile names.
+// Made-up data only. No Lofty, no network beyond 127.0.0.1.
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { lookup, readServer, messagesIn, nameFrom, classify, TOOL } from "../lookup/lead-lookup.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SCRIPT = join(HERE, "..", "lookup", "lead-lookup.mjs");
+
+const lead = (first, last, extra = {}) => ({ leadId: 1150334621352974, firstName: first, lastName: last, emails: ["secret@example.test"], phones: ["555-0199"], ...extra });
+
+// A fake Lofty MCP server. `opts.mode`: json | sse | session | 401 | 500 | hang | garbage | rpcerror | iserror. `opts.leads`: what search_leads returns.
+async function fake(opts = {}) {
+  const calls = [];
+  const seenHeaders = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seenHeaders.push(req.headers);
+      const msg = JSON.parse(body || "{}");
+      calls.push({ method: msg.method, tool: msg.params?.name, args: msg.params?.arguments });
+      const mode = opts.mode || "json";
+      if (mode === "401") return res.writeHead(401).end("no");
+      if (mode === "500") return res.writeHead(500).end("boom");
+      if (mode === "hang") return;                                   // never answers
+      if (mode === "redirect") return res.writeHead(307, { Location: opts.redirectTo }).end();
+      if (mode === "slowbody" && msg.method === "initialize") {       // headers at once, then a body that never finishes
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        return void res.write(": ping\n\n");
+      }
+      if (mode === "garbage") return res.writeHead(200, { "Content-Type": "application/json" }).end("<html>not json");
+      if (mode === "session" && msg.method !== "initialize" && req.headers["mcp-session-id"] !== "sess-123") return res.writeHead(400).end("no session");
+      if (msg.method === "notifications/initialized") return res.writeHead(202).end();
+      let result;
+      if (msg.method === "initialize") result = { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fake" } };
+      else if (msg.method === "tools/list") result = { tools: [{ name: "search_leads" }] };
+      else if (msg.method === "tools/call") {
+        if (mode === "rpcerror") return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "nope" } }));
+        const leads = opts.leads ?? [];
+        const text = JSON.stringify(opts.rawText ?? { _metadata: { total: leads.length }, leads });
+        result = opts.structured
+          ? { content: [{ type: "text", text: "see structuredContent" }], structuredContent: { leads }, isError: false }
+          : { content: [{ type: "text", text }], isError: mode === "iserror" };
+      }
+      const payload = JSON.stringify({ jsonrpc: "2.0", id: mode === "wrongid" ? msg.id + 100 : msg.id, result });
+      const headers = { "Content-Type": mode === "sse" ? "text/event-stream" : "application/json" };
+      if (mode === "session" && msg.method === "initialize") headers["Mcp-Session-Id"] = "sess-123";
+      res.writeHead(200, headers);
+      res.end(mode === "sse" ? `event: message\r\ndata: ${payload}\r\n\r\n` : payload);
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { server: { url: `http://127.0.0.1:${server.address().port}/mcp`, headers: { Authorization: "Bearer test-token" } }, calls, seenHeaders, close: () => server.close() };
+}
+
+const payload = (first, last) => ({ lead: { firstname: first, lastname: last } });
+async function run(opts, pl, deadlineMs = 3000) {
+  const f = await fake(opts);
+  try {
+    const result = await lookup({ payload: pl, server: f.server, deadlineMs });
+    return { result, calls: f.calls, headers: f.seenHeaders };
+  } finally {
+    f.close();
+  }
+}
+const onlySearchLeads = (calls) => calls.filter((c) => c.method === "tools/call").every((c) => c.tool === "search_leads" && Object.keys(c.args).join() === "filters" && Object.keys(c.args.filters).join() === "key");
+
+test("one lead with exactly this name: matched, via initialize, initialized, one search", async () => {
+  const { result, calls, headers } = await run({ leads: [lead("Test", "Testerson")] }, payload("Test", "Testerson"));
+  assert.deepEqual(result, { status: "matched", n: 1, searched: { firstname: "Test", lastname: "Testerson" } });
+  assert.deepEqual(calls.map((c) => c.method), ["initialize", "notifications/initialized", "tools/call"]);
+  assert.deepEqual(calls[2].args, { filters: { key: "Test Testerson" } });
+  assert.equal(calls[2].tool, TOOL);
+  assert.equal(headers[0].authorization, "Bearer test-token");                   // the header from mcp.json goes out
+  assert.match(headers[0].accept, /text\/event-stream/);
+  assert.equal(headers[2]["mcp-protocol-version"], "2025-06-18");               // after initialize
+});
+
+test("the reply may be an SSE stream", async () => {
+  const { result } = await run({ mode: "sse", leads: [lead("Test", "Testerson")] }, payload("Test", "Testerson"));
+  assert.equal(result.status, "matched");
+});
+
+test("a session id from initialize is sent back on every later request", async () => {
+  const { result, headers } = await run({ mode: "session", leads: [lead("Test", "Testerson")] }, payload("Test", "Testerson"));
+  assert.equal(result.status, "matched");
+  assert.ok(headers.slice(1).every((h) => h["mcp-session-id"] === "sess-123"));
+});
+
+test("no lead: not_found", async () => {
+  const { result } = await run({ leads: [] }, payload("Tess", "Testerson"));
+  assert.deepEqual(result, { status: "not_found", n: 0, searched: { firstname: "Tess", lastname: "Testerson" } });
+});
+
+test("one lead with a different first name is NOT a match (Tess vs Test): the guard would pin nothing", async () => {
+  const { result } = await run({ leads: [lead("Test", "Testerson")] }, payload("Tess", "Testerson"));
+  assert.equal(result.status, "not_found");
+  assert.equal(result.n, 1);
+});
+
+test("one lead with a different last name is not a match", async () => {
+  assert.equal((await run({ leads: [lead("Test", "Testerston")] }, payload("Test", "Testerson"))).result.status, "not_found");
+});
+
+test("two leads, one of them exact: several, because the guard pins only when exactly one lead comes back", async () => {
+  const { result } = await run({ leads: [lead("Test", "Testerson"), lead("Tess", "Testerson")] }, payload("Test", "Testerson"));
+  assert.deepEqual([result.status, result.n], ["several", 2]);
+});
+
+test("case and spacing do not matter, same as the guard", async () => {
+  assert.equal((await run({ leads: [lead("TEST", " testerson ")] }, payload("test", "Testerson"))).result.status, "matched");
+});
+
+test("no last name: the guard matches on the first name alone, so does the check", async () => {
+  const one = await run({ leads: [lead("Test", "Anything")] }, payload("Test", ""));
+  assert.equal(one.result.status, "matched");
+  assert.deepEqual(one.calls[2].args, { filters: { key: "Test" } });
+  assert.equal((await run({ leads: [lead("Other", "Anything")] }, payload("Test", null))).result.status, "not_found");
+});
+
+test("no first name: unavailable, and Lofty is never asked", async () => {
+  const { result, calls } = await run({ leads: [lead("A", "B")] }, payload("", "Testerson"));
+  assert.equal(result.status, "unavailable");
+  assert.deepEqual(calls, []);
+});
+
+test("401, 500, a hang, garbage, a JSON-RPC error and isError are all 'unavailable'", async () => {
+  for (const mode of ["401", "500", "garbage", "rpcerror", "iserror"]) {
+    const { result } = await run({ mode, leads: [lead("Test", "Testerson")] }, payload("Test", "Testerson"));
+    assert.equal(result.status, "unavailable", mode);
+  }
+  const t0 = Date.now();
+  const { result } = await run({ mode: "hang" }, payload("Test", "Testerson"), 400);
+  assert.equal(result.status, "unavailable");
+  assert.ok(Date.now() - t0 < 2500, "the deadline cuts a server that never answers");
+});
+
+test("the lead list may come as structuredContent instead of text", async () => {
+  assert.equal((await run({ structured: true, leads: [lead("Test", "Testerson")] }, payload("Test", "Testerson"))).result.status, "matched");
+  assert.equal((await run({ structured: true, leads: [] }, payload("Test", "Testerson"))).result.status, "not_found");
+});
+
+test("lead ids: a string id is fine, a missing or unusable id is 'unavailable' (the guard refuses it), never 'no such lead'", async () => {
+  assert.equal((await run({ leads: [lead("Test", "Testerson", { leadId: "1150334621352974" })] }, payload("Test", "Testerson"))).result.status, "matched");
+  for (const bad of [{ leadId: undefined }, { leadId: "" }, { leadId: null }, { leadId: 1.1503346213529748e18 }]) {
+    const { result } = await run({ leads: [lead("Test", "Testerson", bad)] }, payload("Test", "Testerson"));
+    assert.equal(result.status, "unavailable", JSON.stringify(bad));
+  }
+});
+
+test("a redirect is never followed (the name and headers would go to another host)", async () => {
+  const other = await fake({ leads: [lead("Test", "Testerson")] });
+  try {
+    const { result, calls } = await run({ mode: "redirect", redirectTo: other.server.url }, payload("Test", "Testerson"));
+    assert.equal(result.status, "unavailable");
+    assert.deepEqual(other.calls, [], "the other host received nothing");
+    assert.equal(calls.length, 1);
+  } finally {
+    other.close();
+  }
+});
+
+test("a body that stalls after the headers is cut by the deadline", async () => {
+  const t0 = Date.now();
+  const { result } = await run({ mode: "slowbody" }, payload("Test", "Testerson"), 500);
+  assert.equal(result.status, "unavailable");
+  assert.ok(Date.now() - t0 < 3000);
+});
+
+test("an answer for a different request id is not an answer", async () => {
+  assert.equal((await run({ mode: "wrongid", leads: [lead("Test", "Testerson")] }, payload("Test", "Testerson"))).result.status, "unavailable");
+});
+
+test("a reply whose leads are not a list is unavailable, not 'not found'", async () => {
+  assert.equal((await run({ rawText: { leads: "none" } }, payload("Test", "Testerson"))).result.status, "unavailable");
+  assert.equal((await run({ rawText: { hello: 1 } }, payload("Test", "Testerson"))).result.status, "unavailable");
+});
+
+test("hostile names: control characters and over-long names are refused before any request; markup goes out as plain data", async () => {
+  for (const bad of ["Te\nst", "Te\u0000st", "Te st", "x".repeat(31)]) {
+    const { result, calls } = await run({ leads: [] }, payload(bad, "Testerson"));
+    assert.equal(result.status, "unavailable", JSON.stringify(bad));
+    assert.deepEqual(calls, []);
+  }
+  const { result, calls } = await run({ leads: [] }, payload("<b>x</b>", "\"; DROP TABLE leads;--"));
+  assert.equal(result.status, "not_found");
+  assert.equal(calls[2].args.filters.key, "<b>x</b> \"; DROP TABLE leads;--");
+});
+
+test("only search_leads, only filters.key, in every case; the result carries no lead data", async () => {
+  for (const opts of [{ leads: [lead("Test", "Testerson")] }, { mode: "sse", leads: [] }, { mode: "session", leads: [lead("A", "B"), lead("C", "D")] }]) {
+    const { result, calls } = await run(opts, payload("Test", "Testerson"));
+    assert.ok(onlySearchLeads(calls));
+    assert.deepEqual(Object.keys(result).sort(), ["n", "searched", "status"]);
+    const text = JSON.stringify(result);
+    for (const secret of ["secret@example.test", "555-0199", "1150334621352974"]) assert.ok(!text.includes(secret));
+  }
+});
+
+test("readServer: https only, a lofty server is required, only plain string headers survive", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ll-"));
+  const write = (o) => { const p = join(dir, "mcp.json"); writeFileSync(p, JSON.stringify(o)); return p; };
+  const ok = readServer(write({ mcpServers: { lofty: { url: "https://mcp.example.test/mcp", headers: { Authorization: "Bearer x", "Bad Header": "y", N: 5 } } } }));
+  assert.deepEqual(ok, { url: "https://mcp.example.test/mcp", headers: { Authorization: "Bearer x" } });
+  assert.throws(() => readServer(write({ mcpServers: { lofty: { url: "http://mcp.example.test/mcp" } } })));
+  assert.throws(() => readServer(write({ mcpServers: { other: { url: "https://x.test" } } })));
+  assert.throws(() => readServer(join(dir, "missing.json")));
+});
+
+test("messagesIn reads JSON, a batch, SSE with comments, and refuses non-JSON", () => {
+  assert.equal(messagesIn('{"id":1,"result":{}}', "application/json").length, 1);
+  assert.equal(messagesIn('[{"id":1,"result":{}},{"id":2,"result":{}}]', "application/json").length, 2);
+  assert.equal(messagesIn(': ping\n\nevent: message\ndata: {"id":3,"result":{}}\n\n', "text/event-stream").length, 1);
+  assert.throws(() => messagesIn("<html>", "application/json"));
+});
+
+test("nameFrom and classify behave on odd input", () => {
+  assert.deepEqual(nameFrom({ lead: { firstname: " A ", lastname: undefined } }), { firstname: "A", lastname: "" });
+  assert.throws(() => nameFrom(null));
+  assert.equal(classify(null, { firstname: "A", lastname: "B" }).status, "unavailable");
+  assert.equal(classify({ isError: true, content: [] }, { firstname: "A", lastname: "B" }).status, "unavailable");
+});
+
+test("command line: one JSON line with exactly three keys, whatever goes wrong", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ll-"));
+  const memo = "RR-20261128-1529-454132";
+  mkdirSync(join(dir, memo));
+  writeFileSync(join(dir, memo, "payload.json"), JSON.stringify(payload("Test", "Testerson")));
+  writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { lofty: { url: "https://127.0.0.1:9/mcp", headers: {} } } }));   // nothing listens there
+  const run1 = (arg, env = {}) => spawnSync(process.execPath, [SCRIPT, ...(arg === undefined ? [] : [arg])], { encoding: "utf8", timeout: 20000, env: { ...process.env, LOOKUP_OUT_DIR: dir, LOOKUP_MCP_CONFIG: join(dir, "mcp.json"), ...env } });
+  for (const arg of [memo, "../etc", "short", undefined, "RR-20261128-1529-000000"]) {      // unreachable server, bad ids, no argument, a memo with no payload
+    const r = run1(arg);
+    assert.equal(r.status, 0);
+    const lines = r.stdout.trim().split("\n");
+    assert.equal(lines.length, 1);
+    const o = JSON.parse(lines[0]);
+    assert.equal(o.status, "unavailable");
+    assert.deepEqual(Object.keys(o).sort(), ["n", "searched", "status"]);
+  }
+});

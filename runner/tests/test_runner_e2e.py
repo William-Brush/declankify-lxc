@@ -294,7 +294,7 @@ class E2E(unittest.TestCase):
         applied = json.loads(self.out("applied.json").read_text())
         self.assertIn("no lead has been confirmed", applied[0]["text"])
         self.assertEqual(self.state()["phase"], "held")                               # back in the queue with a reason: the name is the likely cause
-        self.assertEqual(self.state()["push_error"], R.MSG_NOTHING)
+        self.assertEqual(self.state()["push_error"], R.nothing_message({"lead": {"firstname": "Test", "lastname": "Lead"}}))
 
     def test_no_allowed_lead_means_auto_is_held(self):
         self.start_mocks([{"text": json.dumps(EXTRACT_OK)}] + APPLY_STEPS)

@@ -35,6 +35,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -74,12 +75,26 @@ DEFAULTS = {
     "agent_command": "/opt/declankify/agent-batch.sh",
     "agent_timeout_s": 900,
     "mcp_server": "lofty",
+    "lead_lookup": True,           # before a memo is held, ask Lofty (read-only, no model: lead-lookup.mjs, D13) whether the lead's name matches one lead; false = off
+    "lookup_command": "/opt/declankify/lookup-batch.sh",
+    "lookup_timeout_s": 15,
 }
 
 
 # What the client may read when a Send did not go through. Plain words; the details stay in the files.
 MSG_NOTHING = "Nothing was sent to Lofty: no single lead there matches this name. Check the name, then send again."
 MSG_REFUSED = "Lofty or the safety check refused every change, so nothing was saved."
+
+
+def nothing_message(payload) -> str:
+    """MSG_NOTHING, saying which name was looked for: the name the memo was sent under, i.e. the client's fix, or what the extraction heard
+    if it was never fixed. It goes in state.json (next to payload.json) for the page; push.log gets the plain MSG_NOTHING."""
+    lead = (payload or {}).get("lead") or {}
+    name = " ".join(x.strip() for x in (lead.get("firstname"), lead.get("lastname")) if isinstance(x, str) and x.strip())
+    if not name:
+        return MSG_NOTHING
+    return (f"Nothing was sent to Lofty: no single lead named {name} was found there. "
+            "If this is a new contact, add them in Lofty first; otherwise check the name. Then send again.")
 MSG_PAYLOAD_CHANGED = "This recording was processed again after you looked at it. Please look at it again."
 MSG_MARKS_CHANGED = "Your choices changed after you pressed Send. Please look again and send again."
 
@@ -123,7 +138,7 @@ def read_json(path: Path):
 
 
 class Runner:
-    def __init__(self, client: str, cfg: dict, data_dir: Path, home_dir: Path, agent=None, log=print):
+    def __init__(self, client: str, cfg: dict, data_dir: Path, home_dir: Path, agent=None, log=print, lookup=None):
         self.client, self.cfg = client, {**DEFAULTS, **cfg}
         self.data_dir, self.home_dir = data_dir, home_dir
         self.bucket = data_dir / "buckets" / client / "memos"
@@ -132,6 +147,7 @@ class Runner:
         self._store = None
         self.agent_home = home_dir / "pi" / f"agent-{client}"
         self.agent = agent or self.run_agent
+        self.lookup = lookup or self.run_lookup
         self.log = log
 
     # ---- running the agent container -------------------------------------------------------------
@@ -142,6 +158,76 @@ class Runner:
             return p.returncode, p.stdout, p.stderr
         except subprocess.TimeoutExpired:
             return 124, "", f"agent run exceeded {self.cfg['agent_timeout_s']} s"
+
+    def run_lookup(self, memo_id: str) -> tuple[int, str, str]:
+        """lead-lookup.mjs in the agent container (lookup-batch.sh): one read-only Lofty search, no model. Bounded in time."""
+        try:
+            p = subprocess.run([self.cfg["lookup_command"], self.client, memo_id], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, timeout=self.cfg["lookup_timeout_s"])
+            return p.returncode, p.stdout, p.stderr
+        except subprocess.TimeoutExpired:
+            try:   # killing the docker client leaves the container running: remove it by its name
+                subprocess.run(["docker", "rm", "-f", f"declankify-lookup-{memo_id}"], capture_output=True, timeout=20, check=False)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            return 124, "", f"lookup exceeded {self.cfg['lookup_timeout_s']} s"
+        except OSError as exc:
+            return 127, "", str(exc)
+
+    @staticmethod
+    def clean_lookup(obj) -> dict:
+        """Only the four fields we know, with the types we expect: anything else is 'unavailable'. Never trusts the script's output."""
+        bad = {"status": "unavailable", "searched": None, "n": 0}
+        if not isinstance(obj, dict) or obj.get("status") not in ("matched", "not_found", "several", "unavailable"):
+            return bad
+        n = obj.get("n")
+        s = obj.get("searched")
+        if isinstance(s, dict):
+            fn, ln = s.get("firstname"), s.get("lastname") or ""
+            if not (isinstance(fn, str) and isinstance(ln, str)) or len(fn) > 60 or len(ln) > 60:
+                return bad
+            s = {"firstname": fn, "lastname": ln}
+        elif s is not None:
+            return bad
+        return {"status": obj["status"], "searched": s, "n": n if isinstance(n, int) and 0 <= n <= 1000 else 0}
+
+    def lookup_lead(self, memo_id: str, out: Path) -> dict | None:
+        """Ask Lofty whether the memo's lead name matches ONE lead, and write derived/<memo>/lead-check.json for the review page.
+        A hint for the client, never a lock (the guard decides again at Send), and never a reason to lose or delay a memo: any
+        failure is recorded as 'unavailable'. It does not touch payload.json (Send refuses a payload that changed). Names are not logged.
+        With a fixed `allowed_lead_ids` list the guard never pins by name (it allows the listed ids), so a name check would say
+        something Send does not do: nothing is checked and nothing is written."""
+        if not self.cfg.get("lead_lookup") or self.allowed_ids():
+            return None
+        try:   # nothing in here may escape: the memo is already held and must stay so
+            res = {"status": "unavailable", "searched": None, "n": 0}
+            try:
+                rc, stdout, _ = self.lookup(memo_id)
+                lines = [ln for ln in (stdout or "").strip().splitlines() if ln.strip()]
+                if rc == 0 and lines:
+                    res = self.clean_lookup(json.loads(lines[-1]))
+            except Exception:   # noqa: BLE001
+                pass
+            res["checked_at"] = now_iso()
+            write_json(out / "lead-check.json", res)
+            return res
+        except Exception:   # noqa: BLE001 - e.g. the disk is full
+            return None
+
+    def relookup(self, memo_id: str) -> str:
+        """`--lookup MEMO_ID`: run the check again for a held memo (the runner lock is held by the caller)."""
+        out = self.derived / memo_id
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{7,63}", memo_id or ""):
+            return f"{memo_id}: not a memo id"
+        phase = (read_json(out / "state.json") or {}).get("phase")
+        if phase != "held" or not (out / "payload.json").exists():
+            return f"{memo_id}: not held (phase {phase}): nothing to check"
+        if not self.cfg.get("lead_lookup"):
+            return "lead_lookup is off in this client's config"
+        if self.allowed_ids():
+            return "allowed_lead_ids is set in this client's config: the guard allows those ids and never pins by name, so there is no name check"
+        res = self.lookup_lead(memo_id, out)
+        return f"{memo_id}: {res['status'] if res else 'could not be written'} (checks the name extraction heard, in payload.json, not a name fixed on the page)"
 
     def base_args(self, thinking: str) -> list[str]:
         return ["--mode", "json", "--no-session", "--offline", "--no-context-files", "--no-approve", "--no-skills",
@@ -195,6 +281,7 @@ class Runner:
         memo_id = memo_dir.name
         out = self.derived / memo_id
         out.mkdir(parents=True, exist_ok=True)
+        (out / "lead-check.json").unlink(missing_ok=True)   # a re-extraction may have heard another name: never keep an old answer
         prev = (read_json(out / "state.json") or {}).get("phase")
         if prev == "applying":
             self.set_state(out, phase="apply_failed", error="the runner stopped during apply; check the lead in Lofty, then --retry")
@@ -226,6 +313,7 @@ class Runner:
             why = "waiting for review (apply_mode hold)" if not blocking else "held: " + "; ".join(blocking)
             self.set_state(out, phase="held", blocking=blocking, reason=why)
             self.write_digest(out, ctx, checked.payload, [], why)
+            self.lookup_lead(memo_id, out)        # D13, after the memo is safely held: is there ONE lead by this name in Lofty? A hint for the page
             return "held"
         return self.apply(memo_id, out, ctx, checked.payload)
 
@@ -493,9 +581,9 @@ class Runner:
             if not after.get("writes_failed") or self.only_unconfirmed_lead_refusals(out):
                 # The agent ran and wrote nothing (typically: no single lead matches the name). That is NOT "sent": the memo goes
                 # back to the queue so the name can be fixed and sent again. Nothing was written, so sending again is safe.
-                self.set_state(out, phase="held", push_error=MSG_NOTHING, reason="waiting for review (the last Send wrote nothing)")
+                self.set_state(out, phase="held", push_error=nothing_message(final), reason="waiting for review (the last Send wrote nothing)")
                 self.write_digest(out, ctx, read_json(out / "payload.json"), [], "waiting for review: the last Send wrote nothing")
-                self.finish_request(memo_id, f, "returned", MSG_NOTHING)
+                self.finish_request(memo_id, f, "returned", MSG_NOTHING)       # push.log keeps no client words; the named text is in state.json
                 return "returned"
             self.set_state(out, phase="apply_failed", push_error=None, error=MSG_REFUSED)   # every write was refused: needs a person
             phase = "apply_failed"
@@ -555,6 +643,7 @@ def main(argv=None) -> int:
     ap.add_argument("--push", action="store_true", help="apply the memos the client sent from the review page (a normal run does this first too)")
     ap.add_argument("--approve", metavar="MEMO_ID", help="developer override: apply a held memo as extracted, skipping review")
     ap.add_argument("--retry", metavar="MEMO_ID")
+    ap.add_argument("--lookup", metavar="MEMO_ID", help="run the Lofty name check again for a held memo (decision D13); it checks the name extraction heard (payload.json), not a name fixed on the page")
     ap.add_argument("--memo", metavar="MEMO_ID", help="process only this memo")
     ap.add_argument("--include-backlog", action="store_true", help="also process memos received before the runner was first started")
     a = ap.parse_args(argv)
@@ -583,6 +672,9 @@ def main(argv=None) -> int:
             return 0
         if a.approve:
             print(r.approve(a.approve))
+            return 0
+        if a.lookup:
+            print(r.relookup(a.lookup))
             return 0
         if a.push:
             pushed = r.push()

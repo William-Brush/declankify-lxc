@@ -28,6 +28,8 @@ TL = "100001"
 FULL = "DEMO-20261127-1800-100010"        # the test lead's name heard wrong; six items
 OTHER = "DEMO-20261127-1900-100011"       # a second queued memo: one reminder
 DUE = "2026-12-02T09:00:00-08:00"
+# the bounce message names the name that was looked for (FULL's lead is the test lead heard wrong)
+NOTHING = RM.nothing_message({"lead": {"firstname": "Test", "lastname": "Testerston"}})
 
 
 def pi_events(calls, report=None, stop="stop"):
@@ -181,10 +183,13 @@ class NothingToWrite(Base):
         self.assertEqual(runner.push(), {FULL: "returned"})
         st = self.state()
         self.assertEqual(st["phase"], "held")
-        self.assertEqual(st["push_error"], RM.MSG_NOTHING)
+        self.assertEqual(st["push_error"], NOTHING)
+        log = [json.loads(x) for x in (self.root / "reviews" / D.CLIENT / "push.log.jsonl").read_text().splitlines()][-1]
+        self.assertEqual((log["result"], log["detail"]), ("returned", RM.MSG_NOTHING))             # push.log keeps no client words: no name in it
+        self.assertNotIn("Testerston", json.dumps(log))
         self.assertFalse((self.root / "reviews" / D.CLIENT / "sent" / f"{FULL}.json").exists())    # not consumed: the marks still stand
         item = next(i for i in RV.Store(D.CLIENT, self.root, self.root).queue() if i.memo.memo_id == FULL)
-        self.assertEqual((item.ready, item.memo.push_error), (True, RM.MSG_NOTHING))               # ready to send again once the name is fixed
+        self.assertEqual((item.ready, item.memo.push_error), (True, NOTHING))               # ready to send again once the name is fixed
         self.assertNotIn(FULL, [m.memo_id for g in self.store.day_list(date(2026, 11, 27)).leads for m in g.memos])   # not in "Sent"
         self.assertEqual(self.outbox(), [])
 
@@ -234,7 +239,7 @@ class NothingToWrite(Base):
                   "text": "lofty-guard: no lead has been confirmed for this memo yet: search for the lead by name"}]
         runner, _ = self.runner(pi_events(calls, {"memo_id": FULL, "result": "nothing_applied"}), cfg={"allowed_lead_ids": []})
         self.assertEqual(runner.push(), {FULL: "returned"})
-        self.assertEqual((self.state()["phase"], self.state()["push_error"]), ("held", RM.MSG_NOTHING))
+        self.assertEqual((self.state()["phase"], self.state()["push_error"]), ("held", NOTHING))
 
     def test_a_write_to_a_different_lead_than_the_confirmed_one_still_needs_a_person(self):
         self.accept()
