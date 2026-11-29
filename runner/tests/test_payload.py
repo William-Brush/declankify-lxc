@@ -272,5 +272,102 @@ class Normalise(unittest.TestCase):
         self.assertTrue(any("today's date" in n for n in out.payload["review_notes"]))
 
 
+class ContactMode(unittest.TestCase):
+    """Replace or add (docs/contact-mode-plan.md): the choice is the client's; the model never sets it; a bad one is refused."""
+
+    def reviewed(self, **lead):
+        base = {"firstname": "John", "lastname": "Jameson", "address": None, "phonenumber": "503 5550142", "email": "j@example.test"}
+        return {"lead": {**base, **lead}, "properties": [], "notes": None, "reminders": [], "review_notes": []}
+
+    def test_a_reviewed_payload_keeps_a_valid_choice(self):
+        out = P.revalidate(self.reviewed(phone_mode="add", email_mode="REPLACE"), ctx(), contact=True).payload["lead"]
+        self.assertEqual((out["phone_mode"], out["email_mode"]), ("add", "replace"))
+
+    def test_a_value_that_is_neither_is_refused_not_defaulted(self):
+        for bad in ("overwrite", "both", "yes"):
+            with self.subTest(bad=bad), self.assertRaises(P.PayloadError):
+                P.revalidate(self.reviewed(phone_mode=bad, email_mode="add"), ctx(), contact=True)
+            with self.subTest(bad=bad, flag="off"), self.assertRaises(P.PayloadError):
+                P.revalidate(self.reviewed(phone_mode=bad), ctx(), contact=False)       # a bad value is wrong whether or not the flag is on
+
+    def test_with_the_flag_on_a_number_without_a_choice_is_refused_so_nothing_replaces_by_omission(self):
+        with self.assertRaises(P.PayloadError) as e:
+            P.revalidate(self.reviewed(email_mode="add"), ctx(), contact=True)
+        self.assertIn("phone number", str(e.exception))
+        with self.assertRaises(P.PayloadError) as e:
+            P.revalidate(self.reviewed(phone_mode="add"), ctx(), contact=True)
+        self.assertIn("email", str(e.exception))
+
+    def test_with_the_flag_off_nothing_is_demanded_and_nothing_is_invented(self):
+        out = P.revalidate(self.reviewed(), ctx(), contact=False).payload["lead"]
+        self.assertNotIn("phone_mode", out)
+        self.assertNotIn("email_mode", out)
+
+    def test_a_choice_with_no_number_is_dropped(self):
+        out = P.revalidate(self.reviewed(phonenumber=None, phone_mode="add", email_mode="add"), ctx(), contact=True).payload["lead"]
+        self.assertNotIn("phone_mode", out)
+        self.assertEqual(out["email_mode"], "add")
+
+    def test_the_model_reply_is_never_a_source_of_the_choice(self):
+        reply = jameson_reply()
+        reply["lead"].update(phonenumber="503 5550142", phone_mode="add", email_mode="add")
+        out = P.normalise(reply, ctx(), JAMESON_MEMO + " 503 5550142").payload["lead"]
+        self.assertEqual(set(out), set(P.LEAD_KEYS))
+
+    def test_for_apply_hides_the_choices_unless_contact_mode_is_on(self):
+        pl = {"lead": {"firstname": "A", "phonenumber": "1", "phone_mode": "add"}, "review_notes": ["x"], "notes": None}
+        self.assertEqual(P.for_apply(pl), {"lead": {"firstname": "A", "phonenumber": "1"}, "notes": None})
+        self.assertEqual(P.for_apply(pl, contact=True)["lead"]["phone_mode"], "add")
+        self.assertNotIn("review_notes", P.for_apply(pl, contact=True))
+        self.assertEqual(pl["lead"]["phone_mode"], "add")                      # the input is not changed
+
+
+class LeadStatus(unittest.TestCase):
+    @staticmethod
+    def c(action, fields, ok=True, text="ok", tool="manage_leads"):
+        return {"tool": tool, "args": {"action": action, "ids": ["1"], "fields": fields}, "isError": not ok, "text": text}
+
+    def test_phone_numbers_match_on_their_last_ten_digits(self):
+        for a, b in (("503 5550142", "5035550142"), ("+1 (503) 555-0142", "503-555-0142"), ("5035550142", "15035550142")):
+            self.assertTrue(P.same_phone(a, b), (a, b))
+        self.assertFalse(P.same_phone("503 5550142", "503 5550143"))
+        self.assertFalse(P.same_phone("", "5035550142"))
+
+    def test_each_detail_has_its_own_state(self):
+        lead = {"phonenumber": "503 5550142", "email": "J@Example.test", "address": "9 Mail St"}
+        calls = [self.c("update", {"phones": ["5035550142"]}), self.c("update", {"emails": ["j@example.test"]}, ok=False, text="403"),
+                 self.c("update_property", {"streetAddress": "9 mail st", "mailAddress": True})]
+        st = P.lead_field_status(lead, calls)
+        self.assertEqual({k: v[0] for k, v in st.items()}, {"phonenumber": "sent", "email": "failed", "address": "sent"})
+        self.assertEqual(P.lead_status(lead, calls, False)[:2], ("failed", "403"))
+
+    def test_a_row_is_sent_only_when_every_detail_was_written(self):
+        lead = {"phonenumber": "503 5550142", "address": "9 Mail St"}
+        only_address = [self.c("update_property", {"streetAddress": "9 Mail St", "mailAddress": True})]
+        self.assertEqual(P.lead_status(lead, only_address, False), ("partial", "not written: phone", None))
+        both = only_address + [self.c("update", {"phones": ["5035550142"]})]
+        self.assertEqual(P.lead_status(lead, both, False), ("sent", None, None))
+        self.assertEqual(P.lead_status(lead, [], False), ("not_sent", None, None))
+        self.assertEqual(P.lead_status(lead, [], True), ("already", None, None))
+
+    def test_a_retry_that_worked_after_a_refusal_is_sent(self):
+        lead = {"phonenumber": "503 5550142"}
+        calls = [self.c("update", {"phones": ["5035550142"]}, ok=False, text="lofty-guard: no"), self.c("update", {"phones": ["5035550142"]})]
+        self.assertEqual(P.lead_status(lead, calls, False)[0], "sent")
+
+    def test_a_number_that_only_went_into_a_note_says_so(self):
+        lead = {"phonenumber": "503 5550142"}
+        note = self.c("add_note", {"content": "Phone from memo: 503 5550142 (lead already has 971 258 2088). [memo X]"})
+        self.assertEqual(P.lead_status(lead, [note], False), ("sent", None, "note"))
+        failed = self.c("add_note", {"content": "Phone from memo: 503 5550142"}, ok=False, text="403")
+        self.assertEqual(P.lead_status(lead, [failed], False)[0], "failed")
+
+    def test_the_audit_note_of_a_replace_is_not_the_number_being_written(self):
+        lead = {"phonenumber": "503 5550142"}
+        audit = self.c("add_note", {"content": "Contact changed from 971 258 2088 to 503 5550142. [contact-change X]"})
+        self.assertEqual(P.lead_status(lead, [audit], False)[0], "not_sent")
+        self.assertEqual(P.lead_status(lead, [audit, self.c("update", {"phones": ["5035550142"]})], False)[0], "sent")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,7 @@ Run through Pi with a one-off guard config for that lead (fixed id, only `update
 - **`update` with `fields.phones` SETS THE WHOLE LIST.** `["<new>"]` left exactly `["<new>"]`: the old number was gone. `["<old>", "<new>"]` left both, in that order. `["<old>"]` put the original back.
 - **`fields.emails` behaves the same** (checked with a plus-address of the lead's own email, restored).
 - So **replace = send `[new]`** and **add = send the existing values plus the new one**, as this plan assumed. Replace wipes every number the lead has, which is why the audit note must list them all.
-- **Side effect found:** Lofty keeps a status per phone (`phoneStatuses`). The test lead's phone was `[3]` before; after any write to `phones`, **every number in the list gets status `[2]`**, including an unchanged old number sent back in an `add` list (`[2, 2]`), and it stayed `[2]` after the restore. I do not know what the codes mean, and nothing I did set it back. Everything else on the lead was identical before and after except `lastUpdateTime` and `phoneStatuses`.
+- **Side effect found:** Lofty keeps a status per phone (`phoneStatuses`). The test lead's phone was `[3]` before; after any write to `phones`, **every number in the list gets status `[2]`**, including an unchanged old number sent back in an `add` list (`[2, 2]`), and it stayed `[2]` after the restore. Will's Lofty activity log (2026-11-29, pasted) names the codes: **3 = "Talked", 2 = "Valid Number"** (consent stayed "Unknown"). So **any write to `phones` turns a "Talked" number into "Valid Number", also the old number kept by an `add`**, and the log shows each write as a delete plus an add of the numbers. The test lead's phone now shows "Valid Number"; only Lofty can set "Talked" again. Everything else on the lead was identical before and after except `lastUpdateTime` and `phoneStatuses`. The log also confirms the final state: both numbers and the email are back, the original email is primary again.
 - Left behind: one note on the test lead (noteId 202388584) listing its contact details before the test. The phone is back to its original value, the email too. Files from the probe were removed from CT110.
 
 ## Order of work
@@ -52,7 +52,7 @@ The skill's "never overwrite" rule becomes mode-aware, and the **order is fixed*
 5. Same for `emails`. A Lofty email may also be the lead's portal login, so the live test treats it with care.
 6. `SKILL.md` rule 2 ("nothing not in the transcript") gets a named exception: the apply step may quote values it read from Lofty in this one audit note. `sync-skill.sh` copies it; a `test_skill_schema`-style check asserts the exception text is present.
 
-*Verified by the probe (step 0):* `update` sets the whole list, so the rules above are the right ones. Open: every write to `phones` resets Lofty's status on each number in the list (3 to 2 on the test lead), including numbers the memo did not change.
+*Verified by the probe (step 0):* `update` sets the whole list, so the rules above are the right ones. Open (Will's call): every write to `phones` turns each number's "Talked" status into "Valid Number", including numbers the memo did not change. Options: accept it; or write the previous status into the audit note (also for `add`, where today no note is required) so it is not lost. Built as: audit note on replace only, as drafted, until Will decides.
 
 ### 5. The guard (the real safeguard, replacing draft 1's mismatch check)
 The guard already parses `search_leads` results in `consider()`. Extended:

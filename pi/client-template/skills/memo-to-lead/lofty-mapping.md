@@ -22,7 +22,7 @@ Send every lead id as a **string**, for example `"100001"`. Lofty ids are 64-bit
 2. **Read before writing.** `search_leads` with `ids: ["<leadId>"]` for the lead's current phones, emails and properties. `search_lead_activities` (notes) for this lead.
 3. **Check this memo was not already applied.** If any existing note or task contains `[memo <memo_id>]`, stop and report `already applied`. This is what makes a re-run safe.
 4. **Write**, in this order, each only if the payload has something for it:
-   1. Lead details.
+   1. Lead details (a phone number or email: see `lead` below, and whether the first message says `CONTACT UPDATES: on`).
    2. Properties.
    3. The note.
    4. The reminders.
@@ -32,14 +32,32 @@ Send every lead id as a **string**, for example `"100001"`. Lofty ids are 64-bit
 
 ### `lead`
 
-Only fill what Lofty does not already hold. Never overwrite a value that is there.
+Which rule applies to a phone number or an email depends on the run's first message.
+
+**No line `CONTACT UPDATES: on` (the old rule).** Only fill what Lofty does not already hold. Never overwrite a value that is there.
 
 | Payload | Lofty | Notes |
 |---|---|---|
 | `firstname`, `lastname` | `manage_leads` `update`: `fields.firstName`, `fields.lastName` | Normally not needed: you found the lead by this name. Only set a field the lead lacks (for example a missing last name). 30 characters each. **If the payload has only one name (`lastname` is `null`), never set either name:** that one name may be the lead's last name, and the server's guard refuses the call. |
-| `phonenumber` | `update`: `fields.phones: ["<number>"]` | Only if the lead has no phone. Otherwise add the new number to the note instead. *Unconfirmed:* whether `phones` replaces or adds. That is why existing values are read first and never overwritten. |
+| `phonenumber` | `update`: `fields.phones: ["<number>"]` | Only if the lead has no phone. Otherwise add the new number to the note instead. |
 | `email` | `update`: `fields.emails: ["<email>"]` | Same rule. |
 | `address` | `update_property`: `fields: {streetAddress: "<address>", mailAddress: true}` | A mailing address. Skip if the lead already has one. |
+
+**The line `CONTACT UPDATES: on` is there.** The names work as above, and so does the address. A phone number or an email is different: the payload's `lead.phone_mode` and `lead.email_mode` hold what the client chose on the review page, `replace` or `add`. Lofty's `update` **sets the whole list** (checked on the test lead, 2026-11-29): the list you send is exactly the list the lead has afterwards, so a wrong list loses a number. Send only the lists below; the guard refuses any other. Send phone numbers as digits only (`5035550142`), emails as written.
+
+For a phone number (an email is the same with `emails`):
+
+1. Take the `phones` the lead has now from your read by `ids` (step 2). Keep them exactly as Lofty gave them and in the same order.
+2. If the lead already holds this number (the same digits, ignoring spaces, dashes and a leading 1): write nothing for it and put `phone: already on the lead` in `skipped`.
+3. The lead has no phone: `update` with `fields.phones: ["<number>"]`.
+4. `add`: `update` with `fields.phones: [<each phone he has now>, "<number>"]`.
+5. `replace`, and he has a phone now: **first** write the audit note, **then** update.
+   1. `add_note` with `fields.content`: `Contact changed from <every phone he has now, separated by commas> to <number>. [contact-change <memo_id>]` (`fields.isPin: false`). The tag is exactly `[contact-change <memo_id>]`, not `[memo <memo_id>]`. The old numbers come from Lofty, not from the memo: this one note is the only place you may write something that is not in the transcript.
+   2. Wait for the note to succeed. If it fails, do **not** update; report it.
+   3. Then `update` with `fields.phones: ["<number>"]`. This removes every other number he had, which is why the note lists them all.
+6. If both a phone and an email are being replaced, one audit note may list the old phones and the old emails together.
+7. A run that was cut short: if his notes already hold `[contact-change <memo_id>]` with the old numbers and he still has them, write only the `update`; if the number is already his only number, nothing is left to do.
+8. Lofty resets the status of every phone in a list you send (for example "Talked" becomes "Valid Number"). That is Lofty's own behaviour; do not try to work around it.
 
 Which argument carries the lead id (from the tool schema, 2026-11-29): `update` and `update_property` take `ids: ["<leadId>"]`; `add_note` takes `lead_id: "<leadId>"`. If Lofty still rejects the call, its error names the argument it wants: retry once with that, and report it.
 

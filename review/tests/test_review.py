@@ -420,6 +420,7 @@ class FinalPayload(QueueBase):
     def test_with_everything_accepted_it_is_payload_json_exactly(self):
         self.accept_all()
         original = json.loads((self.root / "derived" / D.CLIENT / self.FULL / "payload.json").read_text())
+        original["lead"].update(phone_mode="replace", email_mode="replace")   # the one addition: an accepted number carries its (default) replace-or-add choice
         self.assertEqual(self.final(), original)
 
     def test_delete_drops_the_item_and_change_replaces_it_and_payload_json_is_never_touched(self):
@@ -682,3 +683,114 @@ class Cli(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContactMode(QueueBase):
+    """Replace or add a phone number or email (docs/contact-mode-plan.md): the choice lives on the lead row, default replace, set only here."""
+    HELD_EMAIL_ONLY = "DEMO-20261127-1200-100005"      # Lead Three: an email, no phone
+
+    def lead_row(self, memo=None):
+        return next(r for r in self.store.load_memo(memo or self.FULL).rows if r.kind == "lead")
+
+    def test_the_lead_row_carries_a_choice_for_each_number_it_has_default_replace(self):
+        r = self.lead_row()
+        self.assertEqual((r.value["phone_mode"], r.value["email_mode"]), ("replace", "replace"))
+        self.assertNotIn("mode", r.summary)                           # the words of the change do not mention it
+        self.assertEqual(self.lead_row(self.HELD_EMAIL_ONLY).value.get("phone_mode"), None)   # no phone, no choice
+        self.assertEqual(self.lead_row(self.HELD_EMAIL_ONLY).value["email_mode"], "replace")
+
+    def test_accepting_sends_the_default_and_the_final_payload_passes_the_strict_check(self):
+        self.accept_all()
+        lead = self.store.final_payload(self.store.load_memo(self.FULL))["lead"]
+        self.assertEqual((lead["phone_mode"], lead["email_mode"]), ("replace", "replace"))
+        ctx = P.context_for(self.FULL, {}, "America/Los_Angeles", "09:00")
+        out = P.revalidate(self.store.final_payload(self.store.load_memo(self.FULL)), ctx, contact=True).payload["lead"]
+        self.assertEqual((out["phone_mode"], out["email_mode"]), ("replace", "replace"))
+
+    def test_an_edit_can_choose_add_for_one_number_and_leaves_the_other_alone(self):
+        self.accept_all()
+        self.store.add_mark(self.lead_row().id, "clear")
+        self.store.add_mark(self.lead_row().id, "change", {"phone_mode": "add"})
+        r = self.lead_row()
+        self.assertEqual((r.mark, r.new_value["phone_mode"], r.new_value["email_mode"]), ("change", "add", "replace"))
+        lead = self.store.final_payload(self.store.load_memo(self.FULL))["lead"]
+        self.assertEqual((lead["phone_mode"], lead["email_mode"], lead["phonenumber"]), ("add", "replace", "555-0142"))
+
+    def test_a_bad_choice_is_refused_never_defaulted(self):
+        for bad in ("overwrite", "ADD ", "yes"):
+            with self.subTest(bad=bad):
+                if bad.strip().lower() == "add":
+                    continue                                          # case and spaces are tidied, not refused
+                with self.assertRaises(R.ReviewError):
+                    self.store.add_mark(self.lead_row().id, "change", {"phone_mode": bad})
+        self.assertIsNone(self.lead_row().mark)
+        self.store.add_mark(self.lead_row().id, "change", {"phone_mode": "ADD "})
+        self.assertEqual(self.lead_row().new_value["phone_mode"], "add")
+
+    def test_deleting_the_lead_row_clears_the_choices_with_the_numbers(self):
+        self.accept_all()
+        self.store.add_mark(self.lead_row().id, "delete")
+        lead = self.store.final_payload(self.store.load_memo(self.FULL))["lead"]
+        self.assertEqual([lead.get(k) for k in ("phonenumber", "email", "phone_mode", "email_mode")], [None, None, None, None])
+
+    def test_clearing_a_number_drops_its_choice_and_typing_one_into_an_empty_field_gets_the_default(self):
+        self.store.add_mark(self.lead_row().id, "change", {"phonenumber": ""})
+        self.assertNotIn("phone_mode", self.lead_row().new_value)
+        self.assertEqual(self.lead_row().new_value["email_mode"], "replace")
+        self.store.add_mark(self.lead_row(self.HELD_EMAIL_ONLY).id, "change", {"phonenumber": "555-0100"})
+        self.assertEqual(self.lead_row(self.HELD_EMAIL_ONLY).new_value["phone_mode"], "replace")
+
+    def test_accept_after_an_edit_is_refused_so_the_choice_cannot_be_dropped_but_undo_then_accept_works(self):
+        rid = self.lead_row().id
+        self.store.add_mark(rid, "change", {"phone_mode": "add"})
+        with self.assertRaises(R.ReviewError):
+            self.store.add_mark(rid, "accept")
+        self.assertEqual(self.lead_row().mark, "change")
+        self.store.add_mark(rid, "clear")
+        self.store.add_mark(rid, "accept")
+        self.assertEqual(self.lead_row().mark, "accept")
+
+    def test_a_mark_made_before_the_choice_existed_is_stale_and_must_be_looked_at_again(self):
+        rid = self.lead_row().id
+        self.store.add_mark(rid, "accept")
+        path = self.store.mark_path(self.FULL)
+        ev = json.loads(path.read_text().splitlines()[-1])
+        ev["old"] = {k: v for k, v in ev["old"].items() if k not in ("phone_mode", "email_mode")}      # what the row was before this feature
+        path.write_text(json.dumps(ev) + "\n")
+        r = self.lead_row()
+        self.assertTrue(r.stale)
+        self.assertIsNone(r.mark)
+        self.assertFalse(self.store.queue()[1].ready)
+
+    def test_a_model_reply_cannot_carry_a_choice_and_an_old_payload_json_never_does(self):
+        ctx = P.context_for(self.FULL, {}, "America/Los_Angeles", "09:00")
+        reply = {"lead": {"firstname": "Test", "lastname": "Testerston", "phonenumber": "555-0142", "phone_mode": "add"},
+                 "properties": [], "notes": None, "reminders": [], "review_notes": []}
+        checked = P.normalise(reply, ctx, "Test Testerston 555 0142")
+        self.assertNotIn("phone_mode", checked.payload["lead"])
+
+    def test_rows_get_a_status_per_detail_a_written_address_does_not_hide_a_skipped_phone(self):
+        lead = D.lead("Test", "Testerson", phonenumber="503 5550142", address="9 Mail St")
+        payload = D.payload(lead, [], None, [])
+        addr = D.call("manage_leads", "update_property", {"streetAddress": "9 Mail St", "mailAddress": True})
+        rows = R.build_rows("M-1", "applied", payload, [addr], False)
+        self.assertEqual((rows[0].lofty, rows[0].error), ("partial", "not written: phone"))
+        upd = D.call("manage_leads", "update", {"phones": ["5035550142"]})
+        rows = R.build_rows("M-1", "applied", payload, [addr, upd], False)
+        self.assertEqual(rows[0].lofty, "sent")
+        note = D.call("manage_leads", "add_note", {"content": "Phone from memo: 503 5550142 (lead already has 971 258 2088). [memo M-1]"})
+        rows = R.build_rows("M-1", "applied", D.payload(D.lead("Test", "Testerson", phonenumber="503 5550142"), [], None, []), [note], False)
+        self.assertEqual((rows[0].lofty, rows[0].via), ("sent", "note"))      # in the note, and it says so, instead of "not sent"
+
+    def test_an_audit_note_alone_is_not_the_number_being_written(self):
+        audit = D.call("manage_leads", "add_note", {"content": "Contact changed from 971 258 2088 to 503 5550142. [contact-change M-1]"})
+        rows = R.build_rows("M-1", "applied", D.payload(D.lead("Test", "Testerson", phonenumber="503 5550142"), [], None, []), [audit], False)
+        self.assertEqual(rows[0].lofty, "not_sent")
+
+    def test_a_failed_run_shows_its_real_error_not_the_held_time_text(self):
+        st = self.root / "derived" / D.CLIENT / self.FULL / "state.json"
+        st.write_text(json.dumps({**json.loads(st.read_text()), "phase": "apply_failed", "reason": "waiting for review (apply_mode hold)",
+                                  "error": "agent run failed (exit 1, stop error)"}))
+        self.assertEqual(self.memo(self.FULL).reason, "agent run failed (exit 1, stop error)")
+        st.write_text(json.dumps({**json.loads(st.read_text()), "phase": "held", "error": None}))
+        self.assertEqual(self.memo(self.FULL).reason, "waiting for review (apply_mode hold)")

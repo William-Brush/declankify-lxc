@@ -16,6 +16,11 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 LEAD_KEYS = ("firstname", "lastname", "address", "phonenumber", "email")
+# Replace or add (contact mode): what to do with a phone number or an email the lead already has. Set only by the client on the review page
+# (the model's reply never carries them: `normalise` builds the lead from LEAD_KEYS alone). Absent means "not chosen"; the page always chooses.
+CONTACT_MODES = ("replace", "add")
+MODE_KEYS = (("phonenumber", "phone_mode"), ("email", "email_mode"))
+CONTACT_TAG = "[contact-change "     # the audit note's tag; deliberately not "[memo <id>]" so a note written before a failed update is not "already applied"
 PROPERTY_KEYS = ("agent_representation", "address", "bd", "bth", "sqft", "style", "value", "daysonmarket", "description")
 TOP_KEYS = ("lead", "properties", "notes", "reminders", "review_notes")
 
@@ -280,19 +285,25 @@ def normalise(obj: dict, ctx: Context, transcript: str) -> Checked:
     return Checked(payload, added, blocking)
 
 
-def for_apply(payload: dict) -> dict:
-    """What the apply step sees: the payload without review_notes (they never go to Lofty)."""
-    return {k: v for k, v in payload.items() if k != "review_notes"}
+def for_apply(payload: dict, contact: bool = False) -> dict:
+    """What the apply step sees: the payload without review_notes (they never go to Lofty). With contact mode off the replace/add choices are
+    left out too, so the apply run sees exactly what it saw before the feature existed."""
+    out = {k: v for k, v in payload.items() if k != "review_notes"}
+    if not contact and isinstance(out.get("lead"), dict):
+        out["lead"] = {k: v for k, v in out["lead"].items() if k not in dict(MODE_KEYS).values()}
+    return out
 
 
 NAME_MAX = 30   # Lofty keeps 30 characters of each name (lofty-mapping.md)
 
 
-def revalidate(obj: dict, ctx: Context) -> Checked:
+def revalidate(obj: dict, ctx: Context, contact: bool = False) -> Checked:
     """Rebuild a payload that a person has reviewed and edited, just before it is applied.
 
     Same shape and the same time-zone rules as `normalise`, but NO transcript checks: a name the client corrected is, by
-    design, not in the transcript (that is why it needed correcting). Raises PayloadError when it cannot be used."""
+    design, not in the transcript (that is why it needed correcting). Raises PayloadError when it cannot be used.
+    With `contact` (contact mode on) every phone number and email must carry the client's replace-or-add choice: a path that skipped the
+    review row must not turn into a replace by omission. A value that is neither is refused, never defaulted."""
     if not isinstance(obj, dict):
         raise PayloadError("the reviewed payload is not an object")
     added: list[str] = []
@@ -300,6 +311,16 @@ def revalidate(obj: dict, ctx: Context) -> Checked:
     lead = {k: _s(src.get(k)) for k in LEAD_KEYS}
     if lead["firstname"] is None:
         raise PayloadError("the lead has no first name")
+    for num, mode in MODE_KEYS:
+        raw = _s(src.get(mode))
+        if raw is not None and raw.lower() not in CONTACT_MODES:
+            raise PayloadError(f"{mode} must be replace or add")
+        if lead[num] is None:
+            continue                      # a choice with nothing to apply it to is dropped
+        if raw is not None:
+            lead[mode] = raw.lower()
+        elif contact:
+            raise PayloadError(f"the {'phone number' if num == 'phonenumber' else 'email'} has no replace-or-add choice")
     for k in ("firstname", "lastname"):
         if lead[k] and len(lead[k]) > NAME_MAX:
             raise PayloadError(f"the {k} is longer than {NAME_MAX} characters, which is all Lofty keeps")
@@ -329,3 +350,83 @@ def has_content(payload: dict) -> bool:
     lead = payload.get("lead") or {}
     return bool(any(lead.get(k) for k in ("address", "phonenumber", "email")) or payload.get("properties")
                 or payload.get("notes") or payload.get("reminders"))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# what happened to the lead's contact details (shared by the digest and the review page)
+
+LEAD_FIELD_LABELS = {"phonenumber": "phone", "email": "email", "address": "mailing address"}
+
+
+def _digits(v) -> str:
+    return re.sub(r"\D", "", str(v or ""))
+
+
+def same_phone(a, b) -> bool:
+    """Equal as phone numbers: digits only, and the last ten digits (so +1 and punctuation do not matter)."""
+    da, db = _digits(a), _digits(b)
+    return bool(da) and bool(db) and da[-10:] == db[-10:]
+
+
+def _call_fields(c: dict) -> dict:
+    f = (c.get("args") or {}).get("fields")
+    return f if isinstance(f, dict) else {}
+
+
+def _call_action(c: dict) -> str | None:
+    return (c.get("args") or {}).get("action")
+
+
+def lead_field_status(lead: dict, calls: list[dict]) -> dict[str, tuple[str, str | None]]:
+    """For each contact detail the payload wants written (phone, email, mailing address): was it written by a call that names it?
+    'sent' (an update/update_property with this value), 'note' (only mentioned in a note, which is what happens when the lead already
+    holds a different value and the run followed the old rule), 'failed' (the last call for it was refused; the text is the refusal) or
+    'not_sent'. The audit note of a replace carries the new number too, so a note with the contact-change tag never counts as 'note'."""
+    writes = [c for c in calls if c.get("tool") == "manage_leads"]
+    notes = [c for c in writes if _call_action(c) == "add_note" and CONTACT_TAG not in str(_call_fields(c).get("content") or "")]
+
+    def judge(direct: list[dict], via_note: list[dict]) -> tuple[str, str | None]:
+        pool = direct or via_note
+        if not pool:
+            return "not_sent", None
+        if pool[-1].get("isError"):
+            return "failed", str(pool[-1].get("text") or "")[:220]
+        return ("sent" if direct else "note"), None
+
+    out: dict[str, tuple[str, str | None]] = {}
+    phone, email, address = (lead.get(k) for k in ("phonenumber", "email", "address"))
+    if phone:
+        direct = [c for c in writes if _call_action(c) == "update"
+                  and any(same_phone(x, phone) for x in (_call_fields(c).get("phones") if isinstance(_call_fields(c).get("phones"), list) else []))]
+        via = [c for c in notes if _digits(phone) and _digits(phone) in _digits(_call_fields(c).get("content"))]
+        out["phonenumber"] = judge(direct, via)
+    if email:
+        want = str(email).strip().casefold()
+        direct = [c for c in writes if _call_action(c) == "update"
+                  and any(str(x).strip().casefold() == want for x in (_call_fields(c).get("emails") if isinstance(_call_fields(c).get("emails"), list) else []))]
+        via = [c for c in notes if want in str(_call_fields(c).get("content") or "").casefold()]
+        out["email"] = judge(direct, via)
+    if address:
+        direct = [c for c in writes if _call_action(c) == "update_property" and _call_fields(c).get("mailAddress")
+                  and str(_call_fields(c).get("streetAddress") or "").strip().casefold() == str(address).strip().casefold()]
+        out["address"] = judge(direct, [])
+    return out
+
+
+def lead_status(lead: dict, calls: list[dict], already: bool) -> tuple[str, str | None, str | None]:
+    """One status for the lead-details row: (lofty, error, via). lofty is sent | failed | not_sent | already | partial; via is "note" when
+    every written detail went into a note only. A row is 'sent' only if every detail in it was written (a written address must not
+    hide a phone that was skipped)."""
+    st = lead_field_status(lead, calls)
+    if not st:
+        return ("already" if already else "not_sent"), None, None
+    for field_, (s, err) in st.items():
+        if s == "failed":
+            return "failed", err, None
+    vals = [s for s, _ in st.values()]
+    if all(v in ("sent", "note") for v in vals):
+        return "sent", None, ("note" if all(v == "note" for v in vals) else None)
+    if all(v == "not_sent" for v in vals):
+        return ("already" if already else "not_sent"), None, None
+    missing = [LEAD_FIELD_LABELS[f] for f, (s, _) in st.items() if s == "not_sent"]
+    return "partial", "not written: " + ", ".join(missing), None

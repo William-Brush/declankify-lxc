@@ -54,7 +54,7 @@ MARKS = ("accept", "delete", "change", "clear")   # "clear" is undo: the latest 
 KINDS = ("lead", "property", "note", "reminder")
 # What the client may change on each kind of row (the payload's own field names).
 EDITABLE = {
-    "lead": ("address", "phonenumber", "email"),
+    "lead": ("address", "phonenumber", "email", "phone_mode", "email_mode"),   # the two modes: replace or add (contact mode), set only here
     "property": ("address", "bd", "bth", "sqft", "style", "value", "description"),
     "note": ("notes",),
     "reminder": ("title", "message", "timedueby"),
@@ -67,10 +67,12 @@ SAMPLE_CLIENT = "demo"   # the only client slug the demo builder writes; its dat
 SAMPLE_LINE = "Sample data, made up for testing. Nothing here came from Lofty."
 DEFAULT_TZ = "America/Los_Angeles"
 DEFAULT_REMINDER_TIME = "09:00"
-LOFTY_WORDS = {"sent": "in Lofty", "failed": "REFUSED OR FAILED", "not_sent": "not in Lofty", "already": "in Lofty (earlier run)"}
+LOFTY_WORDS = {"sent": "in Lofty", "failed": "REFUSED OR FAILED", "not_sent": "not in Lofty", "already": "in Lofty (earlier run)",
+               "partial": "PART IN LOFTY"}
 # A buy-side property has no record of its own: it goes inside the note, so its words say that.
 LOFTY_WORDS_VIA_NOTE = {"sent": "in Lofty, inside the note", "failed": "REFUSED OR FAILED (it goes inside the note)",
-                        "not_sent": "not in Lofty (goes inside the note)", "already": "in Lofty, inside the note (earlier run)"}
+                        "not_sent": "not in Lofty (goes inside the note)", "already": "in Lofty, inside the note (earlier run)",
+                        "partial": "PART IN LOFTY"}
 
 
 class ReviewError(Exception):
@@ -111,7 +113,7 @@ class Row:
     summary: str               # the change in plain words
     words: str                 # what he said (his own words where the payload keeps them)
     value: dict                # the current value, structured: what "change" edits and what a mark snapshots as `old`
-    lofty: str                 # sent | failed | not_sent | already
+    lofty: str                 # sent | failed | not_sent | already | partial (a lead-details row where only some details were written)
     phase: str                 # the memo's phase: what a mark means depends on it (held: before Lofty; applied: after)
     via: str | None = None     # "note": a buy-side property goes into the note, so its status is the note's
     error: str | None = None   # the guard's or Lofty's own words when refused
@@ -260,9 +262,14 @@ def build_rows(memo_id: str, phase: str, payload: dict, calls: list[dict], alrea
     """One row per change, in the order the digest lists them: lead details, properties, note, reminders."""
     specs: list[dict] = []     # each: kind, summary, words, value, via, match (call kind), pred
     lead = payload.get("lead") or {}
-    details = {k: v for k, v in lead.items() if v and k not in ("firstname", "lastname")}
+    modes = {m for _, m in P.MODE_KEYS}
+    details = {k: v for k, v in lead.items() if v and k not in ("firstname", "lastname") and k not in modes}
     if details:
-        specs.append(dict(kind="lead", call="lead", value=details, via=None, words="",
+        value = dict(details)
+        for num, mode in P.MODE_KEYS:     # explicit on the row, default replace: so a mark made before this existed no longer matches (it goes stale)
+            if details.get(num):
+                value[mode] = lead.get(mode) if lead.get(mode) in P.CONTACT_MODES else "replace"
+        specs.append(dict(kind="lead", call="lead", value=value, via=None, words="", details=details,
                           summary="Lead details: " + ", ".join(f"{k} {v}" for k, v in details.items())))
     for p in payload.get("properties") or []:
         buy = p.get("agent_representation") == "buy"
@@ -301,7 +308,11 @@ def build_rows(memo_id: str, phase: str, payload: dict, calls: list[dict], alrea
             matched[n] = cl.take_next(s["call"])
     rows, counts = [], {k: 0 for k in KINDS}
     for s, m in zip(specs, matched):
-        lofty, err = _status(m or [], already)
+        if s["kind"] == "lead":      # a status per detail: a written address must not hide a phone that was skipped
+            lofty, err, via = P.lead_status(s["details"], (m or []) + note_calls, already)
+            s["via"] = via
+        else:
+            lofty, err = _status(m or [], already)
         i = counts[s["kind"]]
         counts[s["kind"]] += 1
         rows.append(Row(id=f"{memo_id}:{s['kind']}:{i}", memo_id=memo_id, kind=s["kind"], index=i, summary=s["summary"],
@@ -376,7 +387,8 @@ class Store:
         name = " ".join(x for x in (first, last) if x) or "(no name)"
         mv = MemoView(memo_id=memo_id, phase=phase, received_at=parse_dt(meta.get("received_at")), updated_at=updated,
                       done_at=updated if phase == "applied" else None, lead_id=_lead_id(report, calls), lead_name=name,
-                      already_applied=already, reason=state.get("reason") or state.get("error"),
+                      already_applied=already,
+                      reason=((state.get("error") or state.get("reason")) if phase.endswith("_failed") else (state.get("reason") or state.get("error"))),
                       writes_ok=int(state.get("writes_ok") or 0), writes_failed=int(state.get("writes_failed") or 0),
                       first_name=str(first or ""), heard=heard, name_edit=name_edit, name_edit_at=nm["at"] if name_edit else None,
                       queued=(self.outbox / f"{memo_id}.json").exists(),
@@ -530,6 +542,9 @@ class Store:
                 if r.mark in ("delete", "change"):
                     for k in EDITABLE["lead"]:
                         lead[k] = None if r.mark == "delete" else eff.get(k)
+                else:        # accepted (or left as it is): the choices on the row, default replace, are part of what is sent
+                    for _, mode in P.MODE_KEYS:
+                        lead[mode] = eff.get(mode)
             elif r.kind == "property":
                 if r.mark == "delete":
                     drop_p.add(r.index)
@@ -662,6 +677,10 @@ class Store:
                 raise ReviewError("a lead can only be chosen (or the choice undone)")
             return self.add_pick(str(row_id)[: -len(PICK_ROW) - 1], new, clear=(mark == "clear"), by=by, now=now)
         mv, row = self.find_row(row_id)
+        if mark == "accept" and row.mark == "change":
+            # The page shows only Undo on an edited row, and a stale tab fails its fingerprint, so this is not reachable from the page. It is
+            # refused here too: a bare accept after an edit would drop the edit, and with it a replace-or-add choice.
+            raise ReviewError("this one was changed: undo the change first, or leave it as it is")
         resulting, checks = None, []
         if mark == "change":
             resulting, checks = self._changed_value(mv, row, new)
@@ -755,6 +774,12 @@ class Store:
         for k, v in new.items():
             result[k] = _coerce(k, v)
         result = {k: v for k, v in result.items() if v is not None or k in row.value}   # clearing a field keeps its key
+        if row.kind == "lead":
+            for num, mode in P.MODE_KEYS:
+                if result.get(num) is None:
+                    result.pop(mode, None)                      # a choice with nothing to apply it to
+                elif result.get(mode) is None:
+                    result[mode] = "replace"                    # a number typed into an empty field: the default
         if row.kind == "note" and not str(result.get("notes") or "").strip():
             raise ReviewError("a note cannot be empty: mark it delete instead")
         if row.kind == "reminder":
@@ -800,6 +825,11 @@ def _coerce(key: str, value):
         if n is None:
             raise ReviewError(f"{key} must be a number")
         return n
+    if key in ("phone_mode", "email_mode"):
+        mode = str(value).strip().lower()
+        if mode not in P.CONTACT_MODES:
+            raise ReviewError("choose replace or add")
+        return mode
     if key == "bth":
         n = P._num(value, False)
         if n is None:
