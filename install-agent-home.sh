@@ -10,9 +10,11 @@ AH="$HERE/pi/agent-$SLUG"
 T="$HERE/pi/client-template"
 [ -d "$AH" ] || { echo "missing $AH: add the client first with bootstrap.sh --client $SLUG" >&2; exit 1; }
 [ -f "$T/skills/memo-to-lead/SKILL.md" ] || { echo "skill not in the bundle: run ./sync-skill.sh and rebuild the installer" >&2; exit 1; }
-mkdir -p "$AH/skills/memo-to-lead" "$AH/extensions"
+mkdir -p "$AH/skills/memo-to-lead" "$AH/extensions" "$AH/lookup"
 cp -f "$T"/skills/memo-to-lead/*.md "$AH/skills/memo-to-lead/"
 cp -f "$T/extensions/lofty-guard.js" "$AH/extensions/"
+# NOT under extensions/: Pi would load it as an extension. lead-lookup.mjs imports ../extensions/lofty-guard.js (decision D13).
+cp -f "$T/lookup/lead-lookup.mjs" "$AH/lookup/"
 cp -f "$T/models.json.example" "$T/mcp.json.example" "$AH/"
 # Pin Pi's own default thinking level to medium (the runner also passes --thinking on every run). Keeps any other
 # keys Pi has written to settings.json.

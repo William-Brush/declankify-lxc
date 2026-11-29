@@ -1,6 +1,6 @@
 # Plan: check the lead's name in Lofty before a memo reaches the review page
 
-Branch: `feature/name-check` (cut from `dev`). Status: DRAFT 2, revised after an independent Opus review (2026-11-29); waiting for Will's go. Nothing is built.
+Branch: `feature/name-check` (cut from `dev`). Status: BUILT on this branch (2026-11-29), not deployed. Draft 2 was revised after an independent Opus review; the build was then reviewed by Opus again. See D13 for the decision, and "Changes made during the build" at the end.
 Review summary: the idea is sound and additive; four mechanisms in draft 1 were wrong or unproven and are fixed below (marked "R").
 
 ## Problem (seen 2026-11-28)
@@ -100,3 +100,11 @@ Rollback: the previous `deployed-*` tag. All changes are additive; memos without
 3. "Found in Lofty" on a match, or warnings only? (Plan: show it, only when the guard's pin rule succeeds.)
 4. v2 "Did you mean" candidates later, with the privacy trade-off above?
 5. Ship step 2 (name the failed name in the bounce message) now?
+
+## Changes made during the build (after the second Opus review)
+- The lookup runs AFTER the memo is set to `held` and its digest written, so a runner stopped during the check cannot leave a memo `extracting`; the file write is inside the same guard as the call.
+- With a fixed `allowed_lead_ids` list there is no check (the guard never pins by name in that mode, so a "no such lead" card would contradict Send).
+- `several` says what the search found ("found N leads") instead of claiming they are all named alike; a single lead whose id the guard cannot use is `unavailable`, not `not_found`.
+- `searched` is stored as `{firstname, lastname}` and compared with the guard's own normalisation (NFKC, lower case, one space), not casefold.
+- `redirect: "error"` in the script's fetch; one memo-id rule everywhere; `lookup-batch.sh` removes a leftover container of the same name first.
+- The named bounce text is in `state.json` only; `push.log` keeps the plain message. `matched` is hidden on a card whose last Send found no lead.

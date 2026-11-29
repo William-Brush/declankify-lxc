@@ -40,6 +40,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -168,6 +169,8 @@ class MemoView:
     queued: bool = False              # Send was pressed: a request is waiting for the runner
     push_error: str | None = None     # why the last Send for this memo did not go through, in plain words
     blocking: list[str] = field(default_factory=list)   # the runner's reasons it could not take this memo on its own
+    lead_check: dict | None = None    # the runner's Lofty name check (D13), only while it is about the name that will be used: {status, searched, n}
+    lead_check_outdated: bool = False  # a check exists but was for another name (the name was fixed since): say Lofty checks at Send
 
 
 @dataclass
@@ -396,7 +399,26 @@ class Store:
                     r.new_value = ev.get("new") if ev["mark"] == "change" else None
         if name_edit:
             self._recheck_after_name_fix(mv)
+        if held and not mv.queued:
+            mv.lead_check, mv.lead_check_outdated = self._lead_check(out, first, last)
+            if mv.push_error and mv.lead_check and mv.lead_check["status"] == "matched":
+                mv.lead_check = None       # the last Send found no single lead by this name: "Found in Lofty" beside that would contradict it
         return mv
+
+    @staticmethod
+    def _lead_check(out: Path, first, last) -> tuple[dict | None, bool]:
+        """derived/<memo>/lead-check.json, written by the runner (D13). It is a hint about ONE name: it is used only while that
+        is the name the memo will be sent under. After a name fix it is hidden (the page cannot ask Lofty); Send checks again."""
+        lc = read_json(out / "lead-check.json")
+        s = lc.get("searched") if isinstance(lc, dict) else None
+        if not isinstance(lc, dict) or lc.get("status") not in ("matched", "not_found", "several", "unavailable") or not isinstance(s, dict):
+            return None, False
+        norm = lambda v: " ".join(unicodedata.normalize("NFKC", str(v or "")).lower().split())   # noqa: E731  # the guard's own: NFKC, lower case, one space
+        n = lc.get("n")
+        if norm(s.get("firstname")) == norm(first) and norm(s.get("lastname")) == norm(last):
+            return {"status": lc["status"], "n": n if isinstance(n, int) and 0 <= n <= 1000 else 0,
+                    "searched": {"firstname": str(s.get("firstname") or ""), "lastname": str(s.get("lastname") or "")}}, False
+        return None, lc["status"] != "unavailable"
 
     @staticmethod
     def _recheck_after_name_fix(mv: MemoView) -> None:
