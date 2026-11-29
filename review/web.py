@@ -397,6 +397,29 @@ def render_fix(row: R.Row, day: date) -> str:
             '<button class="btn btn--primary">Save changes</button></form></details>')
 
 
+def render_lookup(mv: R.MemoView) -> str:
+    """What the runner's Lofty name check found (D13), in plain words. Only the name already on the card is shown: nothing Lofty
+    returned is rendered. 'matched' is the guard's own rule (exactly one lead with this first and last name)."""
+    lc = mv.lead_check
+    name = esc(nice_name(mv.lead_name))
+    if lc:
+        s = lc["status"]
+        if s == "matched":
+            return f'<p class="rec-found">{icon("check")}Found in Lofty</p>'
+        if s == "not_found":
+            return (f'<p class="rec-flag">{icon("warn")}No lead named {name} found in Lofty. If this is a new contact, add them in Lofty '
+                    'first, then send. If the name is wrong, fix it.</p>')
+        if s == "several":
+            n = lc.get("n") or 0
+            found = f"found {n} leads" if n > 1 else "found more than one lead"
+            return (f'<p class="rec-flag">{icon("warn")}Lofty\u2019s search for {name} {found}. Sending needs exactly one, '
+                    'so it will be refused until the search finds just one.</p>')
+        return ""
+    if mv.lead_check_outdated:
+        return '<p class="rec-hint">Lofty checks this name when you press Send.</p>'
+    return ""
+
+
 def render_name_fix(mv: R.MemoView, day: date) -> str:
     common = hidden(row_id=f"{mv.memo_id}:{R.NAME_ROW}", fp=name_fp(mv), day=day.isoformat())
     if mv.name_edit:
@@ -450,6 +473,7 @@ def render_queue_card(item: R.QueueItem, day: date, tz: ZoneInfo, today: date) -
         parts.append(f'<p class="rec-queued">{icon("send")}On its way to Lofty…</p>')
     else:
         parts += [f'<p class="rec-flag">{icon("warn")}{esc(f)}</p>' for f in client_flags(m)]
+        parts.append(render_lookup(m))
         parts.append(render_name_fix(m, day))
     if m.rows:
         parts.append('<ul class="items">' + "".join(render_row(r, day, not m.queued) for r in m.rows) + "</ul>")

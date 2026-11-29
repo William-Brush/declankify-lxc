@@ -43,6 +43,16 @@ A Send leaves one request per ready memo, holding a hash of `payload.json` and o
 - Every lead a memo is written to goes in `reviews/<client>/leads.log.jsonl` (ids only; `new` the first time an id is seen). `review/check_writes.py` prints every id written and flags a memo whose name is not the test lead's.
 - `lofty-guard.json` in the agent home holds the *last memo's* name, so an interactive `pi --<client>` session inherits it.
 
+## The Lofty name check before review (D13)
+
+When a memo is going to `held`, the runner runs `lookup-batch.sh` (the agent's container, `node` as the entrypoint) which runs `pi/client-template/lookup/lead-lookup.mjs` from the agent home (`install-agent-home.sh` copies it to `lookup/`, never `extensions/`, where Pi would load it). It makes ONE read-only `search_leads` call, `filters.key = "<first> <last>"`, with no model, and prints a status. The runner writes `derived/<memo>/lead-check.json`: `status` (`matched` | `not_found` | `several` | `unavailable`), the name searched, a count, `checked_at`. No lead ids, no other lead's name, no contact details. `matched` is the guard's own `consider()` rule (pin mode), so the check and the Send-time guard cannot disagree. **Not with a fixed `allowed_lead_ids` list:** the guard then allows those ids and never pins by name, so no check is made and none is written. The review page shows it on the card as a hint, only while it is about the name the memo will be sent under; the guard still decides at Send.
+
+- Any failure (no answer in 15 s, bad output, Lofty down) is recorded as `unavailable` and the memo is held exactly as before; the container is removed if the runner gives up.
+- `payload.json` is never touched (Send refuses a payload that changed). The file is deleted when a memo is processed again.
+- `"lead_lookup": false` in the client config turns it off. `python3 run_memos.py --client <slug> --lookup <memo-id>` runs it again for a held memo.
+- A Send that writes nothing now names the name that was looked for ("no single lead named X was found there"). The named text goes in `state.json` (next to `payload.json`); `push.log` keeps the plain message, no client words.
+- The memo is set to `held` first and the check runs after, so a runner stopped during the check never leaves a memo half-extracted. `--lookup` checks the name extraction heard (`payload.json`), not a name the client fixed on the page. A redirect from Lofty is refused, and a single lead whose id the guard cannot use is `unavailable`, not "not found".
+
 ## Why two agent runs
 
 The Lofty key sits in Pi's MCP config, so the model can call Lofty directly (Will's choice, 2026-11-27: the tool list and payload shapes are Lofty's, not ours to script). What keeps that safe is that the transcript, which is untrusted, is only ever read by a run that has **no tools** (extract). The run that has Lofty tools sees the already-checked payload, and every call it makes passes `lofty-guard`, which runs inside Pi and cannot be argued with: it checks the tool, the action, the lead id and which `fields` may be set. There are two layers: the key itself, created with only the permissions the skill needs (Lofty API keys take per-resource VIEW / ADD / EDIT / DEL / RUN permissions at creation; and the MCP server enforces them, seen 2026-11-27), and the guard.
@@ -117,4 +127,4 @@ Not verified: Pi's writes under `/home/pi` when sessions are on (every run so fa
 
 - Buy-side properties go in the note, not Lofty's inquiry (an inquiry may replace the lead's search criteria). Change in `lofty-mapping.md` if you want inquiries.
 - Notes and tasks end with `[memo <id>]` so a re-run can tell it already applied. They show in Lofty.
-- Done 2026-11-28 (D8): every memo is held for the client's review and Send; `apply_mode: auto` is no longer used. Open there: the lead pin (a read-only lookup so a misheard name cannot match a different real lead) and a login for the page.
+- Done 2026-11-28 (D8): every memo is held for the client's review and Send; `apply_mode: auto` is no longer used. The lead pin is done (pin mode, plus the read-only name check before review, D13); the page login is done (D10).
