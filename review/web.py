@@ -157,6 +157,12 @@ KIND_CLASS = {"lead": "contact", "property": "property", "note": "note", "remind
 KIND_LABEL = {"lead": "Contact", "property": "Property", "note": "Note", "reminder": "Reminder"}
 
 
+CONTACT_WORDS = {("phonenumber", "replace"): "Replaces his phone number if he has one", ("phonenumber", "add"): "Added as another phone number",
+                 ("email", "replace"): "Replaces his email if he has one", ("email", "add"): "Added as another email"}
+CONTACT_CHOICES = {"phone_mode": ("If he already has a phone number", (("replace", "Replace it"), ("add", "Add as another number"))),
+                   "email_mode": ("If he already has an email", (("replace", "Replace it"), ("add", "Add as another email")))}
+
+
 def row_view(row: R.Row) -> dict:
     """One change as the row shows it: `meta` (a due time, or Selling / Buying), `html` (the thing to read, already escaped),
     `sub` and `quote` (plain text). If the client edited it, the edited words show."""
@@ -164,7 +170,10 @@ def row_view(row: R.Row) -> dict:
     if row.kind == "lead":
         kv = [(lab, v[k]) for k, lab in (("phonenumber", "Phone"), ("email", "Email"), ("address", "Address")) if v.get(k)]
         body = "".join(f'<span class="kv"><span class="k">{lab}</span> {esc(str(val))}</span>' for lab, val in kv)
-        return {"meta": "", "html": body or "Contact details", "text": " · ".join(f"{lab} {val}" for lab, val in kv), "sub": "", "quote": ""}
+        # What will happen to a number or email he already has (decided by the client in the Edit sheet; default replace). Only while it can still change.
+        sub = " · ".join(CONTACT_WORDS[(k, v[m])] for k, m in (("phonenumber", "phone_mode"), ("email", "email_mode"))
+                         if v.get(k) and v.get(m) in R.P.CONTACT_MODES) if row.phase == "held" and row.contact else ""
+        return {"meta": "", "html": body or "Contact details", "text": " · ".join(f"{lab} {val}" for lab, val in kv), "sub": sub, "quote": ""}
     if row.kind == "property":
         bits = []
         if v.get("bd"):
@@ -196,8 +205,14 @@ def fix_fields(row: R.Row) -> list[tuple[str, str, str, str]]:
     if row.kind == "note":
         return [("notes", "textarea", "Note", v.get("notes") or "")]
     if row.kind == "lead":
-        return [("phonenumber", "text", "Phone", v.get("phonenumber") or ""), ("email", "text", "Email", v.get("email") or ""),
-                ("address", "text", "Address", v.get("address") or "")]
+        fields = [("phonenumber", "text", "Phone", v.get("phonenumber") or "")]
+        if v.get("phone_mode") and row.contact:       # with contact mode off the page makes no promise: the run keeps the old rule
+            fields.append(("phone_mode", "select", CONTACT_CHOICES["phone_mode"][0], v["phone_mode"]))
+        fields.append(("email", "text", "Email", v.get("email") or ""))
+        if v.get("email_mode") and row.contact:
+            fields.append(("email_mode", "select", CONTACT_CHOICES["email_mode"][0], v["email_mode"]))
+        fields.append(("address", "text", "Address", v.get("address") or ""))
+        return fields
     fields = [("address", "text", "Address", v.get("address") or ""), ("description", "textarea", "What you said about it", v.get("description") or "")]
     for k, lab in (("bd", "Bedrooms"), ("bth", "Bathrooms"), ("sqft", "Square feet"), ("value", "Price")):
         if v.get(k) is not None:
@@ -401,8 +416,12 @@ def render_fix(row: R.Row, day: date) -> str:
         name = f"f_{key}"
         extra = (' inputmode="decimal"' if key in NUMBER_KEYS else ' inputmode="tel"' if key == "phonenumber"
                  else ' inputmode="email" autocapitalize="none" spellcheck="false"' if key == "email" else "")
-        field = (f'<textarea name="{name}" rows="3">{esc(value)}</textarea>' if kind == "textarea"
-                 else f'<input type="{kind}" name="{name}" value="{esc(value, quote=True)}"{extra}>')
+        if kind == "select":
+            opts = "".join(f'<option value="{o}"{" selected" if o == value else ""}>{esc(w)}</option>' for o, w in CONTACT_CHOICES[key][1])
+            field = f'<select name="{name}">{opts}</select>'
+        else:
+            field = (f'<textarea name="{name}" rows="3">{esc(value)}</textarea>' if kind == "textarea"
+                     else f'<input type="{kind}" name="{name}" value="{esc(value, quote=True)}"{extra}>')
         inputs.append(f'<label class="field">{esc(label)}{field}</label>')
     common = hidden(row_id=row.id, fp=fingerprint(row), day=day.isoformat())
     kc = KIND_CLASS[row.kind]

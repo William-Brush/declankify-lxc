@@ -82,6 +82,10 @@ DEFAULTS = {
     "lead_lookup": True,           # before a memo is held, ask Lofty (read-only, no model: lead-lookup.mjs, D13) whether the lead's name matches one lead; false = off
     "lookup_command": "/opt/declankify/lookup-batch.sh",
     "lookup_timeout_s": 15,
+    # Contact mode (decision 2026-11-29, docs/contact-mode-plan.md): a new phone number or email the client accepted REPLACES the lead's (or is
+    # ADDED, the client's choice in the Edit sheet). Off by default: the apply run then sees no choice, the guard gets no contact section, and the
+    # old rule (never overwrite, note only) is what happens. Turn on only after the queue is drained and the live test (see the plan's rollout).
+    "contact_mode": False,
 }
 
 
@@ -411,7 +415,7 @@ class Runner:
             self.write_digest(out, ctx, None, [], "extract failed: " + err)
             return "extract_failed"
         write_json(out / "payload.json", checked.payload)
-        write_json(out / "payload.apply.json", P.for_apply(checked.payload))
+        write_json(out / "payload.apply.json", P.for_apply(checked.payload, self.contact_on))
 
         mode, blocking = self.cfg["apply_mode"], list(checked.blocking)
         if mode == "off":
@@ -464,7 +468,20 @@ class Runner:
             return checked, ""
         return None, error
 
-    def write_guard(self, lead: dict | None = None, expect_lead_id: str | None = None) -> None:
+    @property
+    def contact_on(self) -> bool:
+        return self.cfg.get("contact_mode") is True          # only a real `true`: "false", 0 or a typo never turn it on
+
+    def contact_section(self, lead: dict, memo_id: str) -> dict:
+        """The guard's contact rules for this memo (lofty-guard.js): for each number or email that is to be written, its value and the client's
+        choice. With none, any write to `phones`/`emails` is refused."""
+        sec: dict = {"memoId": memo_id}
+        for num, mode, key in (("phonenumber", "phone_mode", "phone"), ("email", "email_mode", "email")):
+            if lead.get(num) and lead.get(mode) in P.CONTACT_MODES:
+                sec[key] = {"mode": lead[mode], "value": lead[num]}
+        return sec
+
+    def write_guard(self, lead: dict | None = None, expect_lead_id: str | None = None, memo_id: str | None = None) -> None:
         """Which lead may be written to. `allowed_lead_ids` (optional, empty by default) is a fixed list; with none, the guard runs in
         PIN MODE: only the one lead that a name search for `lead`'s name returns exactly once (lofty-guard.js). `lead` is the
         reviewed payload's lead, so it is the name the client saw, including a fix."""
@@ -474,6 +491,8 @@ class Runner:
                  "readTools": READ_TOOLS, "maxWritesPerRun": 25}
         if expect_lead_id and not self.allowed_ids():       # the client chose one of several same-named leads; the guard still checks it live (pin mode)
             guard["expectLeadId"] = str(expect_lead_id)
+        if self.contact_on and memo_id:
+            guard["contact"] = self.contact_section(lead, memo_id)
         path = self.agent_home / "lofty-guard.json"
         write_json(path, guard)
         os.chmod(path, 0o644)
@@ -481,8 +500,8 @@ class Runner:
     def apply(self, memo_id: str, out: Path, ctx: P.Context, payload: dict, chosen_lead_id: str | None = None) -> str:
         if chosen_lead_id is not None and not re.fullmatch(r"[0-9]{1,16}", str(chosen_lead_id)):
             raise ValueError("chosen lead id is not a lead id")        # never reaches the guard file or the prompt; checked before the phase changes
-        self.set_state(out, phase="applying")
-        self.write_guard(payload.get("lead"), chosen_lead_id)
+        self.set_state(out, phase="applying", reason=None)       # the held-time "waiting for review" text must not outlive the hold (it hid the real error of a failed run)
+        self.write_guard(payload.get("lead"), chosen_lead_id, memo_id)
         srv = self.cfg["mcp_server"]
         tools = ",".join(f"mcp__{srv}__{t}" for t in READ_TOOLS + list(WRITE_TOOLS))
         args = self.base_args(self.cfg["apply_thinking"], "apply") + [
@@ -490,7 +509,8 @@ class Runner:
             "--append-system-prompt", f"{SKILL}/SKILL.md", "--append-system-prompt", f"{SKILL}/lofty-mapping.md",
             f"@/out/{memo_id}/payload.apply.json"]
         confirmed = (f"CONFIRMED LEAD ID: {chosen_lead_id}\n" if chosen_lead_id and not self.allowed_ids() else "")
-        message = ctx.header("apply") + confirmed + "The checked payload is attached above. Apply it as lofty-mapping.md says, then give your report."
+        contact = "CONTACT UPDATES: on\n" if self.contact_on else ""      # absent = the old rule; the payload carries no replace-or-add choice then
+        message = ctx.header("apply") + contact + confirmed + "The checked payload is attached above. Apply it as lofty-mapping.md says, then give your report."
         t0 = time.monotonic()
         self.timed_out = False
         self.run_name = self.container_name(memo_id, "apply")
@@ -500,6 +520,12 @@ class Runner:
         events = PP.read_events(stdout)
         calls = PP.tool_calls(events)
         text, stop = PP.final_assistant(events)
+        for c in calls:      # what Lofty said the lead holds, kept apart because the call's text is cut short below (see P.read_contact)
+            a = c.get("args") or {}
+            if c["tool"] == "search_leads" and not c["isError"] and isinstance(a.get("ids"), list) and len(a["ids"]) == 1:
+                held = P.read_contact(c["text"])
+                if held is not None:
+                    c["read_contact"] = held
         write_json(out / "applied.json", [{**c, "text": c["text"][:600]} for c in calls])
         try:
             report, _ = P.parse_reply(text)
@@ -554,6 +580,8 @@ class Runner:
         for c in calls:
             a = (c.get("args") or {}).get("action")
             kind = {"update": "lead", "update_property": "property", "add_note": "note", "create": "task"}.get(a)
+            if a == "update_property" and ((c.get("args") or {}).get("fields") or {}).get("mailAddress"):
+                kind = "lead"            # a mailing address is the lead's own detail, not a property row
             if kind and c["tool"] in WRITE_TOOLS:
                 by_kind[kind].append(c)
 
@@ -572,9 +600,15 @@ class Runner:
         lead = payload["lead"]
         name = " ".join(x for x in (lead["firstname"], lead["lastname"]) if x) or "(no name)"
         lines += [f"Lead: **{name}**", "", "| Change | What he said | Lofty | Mark (accept / edit / deny) |", "|---|---|---|---|"]
-        details = {k: v for k, v in lead.items() if v and k not in ("firstname", "lastname")}
+        modes = {m for _, m in P.MODE_KEYS}
+        details = {k: v for k, v in lead.items() if v and k not in ("firstname", "lastname") and k not in modes}
         if details:
-            lines.append(f"| Lead details: {', '.join(f'{k} {v}' for k, v in details.items())} | | {sent('lead')} | |")
+            chosen = {m: lead[m] for _, m in P.MODE_KEYS if lead.get(m)} if self.contact_on else {}   # a chosen replace/add means a note alone is not the number written (flag off: the old rule, a note is what it does)
+            lofty, _err, via = P.lead_status({**details, **chosen}, calls, already)
+            word = {"sent": "in note: sent" if via == "note" else "sent", "failed": "BLOCKED/FAILED", "not_sent": "not sent",
+                    "already": "already in Lofty (earlier run)",
+                    "partial": "PART SENT (" + str(_err) + ")"}[lofty]
+            lines.append(f"| Lead details: {', '.join(f'{k} {v}' for k, v in details.items())} | | {word} | |")
         for p in payload["properties"]:
             lines.append(f"| {p['agent_representation'].title()} property: {p['address'] or '(no address)'} | {p['description'] or ''} | "
                          f"{sent('property') if p['agent_representation'] == 'sell' else note_state()} | |")
@@ -692,7 +726,7 @@ class Runner:
         meta = read_json(self.bucket / memo_id / "meta.json") or {}
         ctx = P.context_for(memo_id, meta, self.cfg["timezone"], self.cfg["default_reminder_time"])
         try:
-            checked = P.revalidate(self.store.final_payload(mv), ctx)
+            checked = P.revalidate(self.store.final_payload(mv), ctx, self.contact_on)
         except P.PayloadError as exc:
             return refuse(f"This can't be sent: {exc}.")
         final = checked.payload
@@ -704,7 +738,7 @@ class Runner:
             self.finish_request(memo_id, f, "dismissed", "")
             return "dismissed"
 
-        write_json(out / "payload.apply.json", P.for_apply(final))
+        write_json(out / "payload.apply.json", P.for_apply(final, self.contact_on))
         chosen = None
         if not self.allowed_ids():             # a fixed list in the config wins over everything: no pick, no name check
             pick = getattr(mv, "lead_pick", None)
@@ -716,7 +750,10 @@ class Runner:
                     return early
         phase = self.apply(memo_id, out, ctx, final, chosen)
         after = read_json(out / "state.json") or {}
-        if phase == "applied" and not after.get("already_applied") and not after.get("writes_ok"):
+        # The run read the lead by id and Lofty answered: the lead WAS found, so "nothing written" can be a real finish (contact mode: the lead
+        # already holds the number the memo gave). Only a run that never reached the lead is sent back to the queue as a name problem.
+        lead_found = any(c.get("read_contact") for c in (read_json(out / "applied.json") or []) if isinstance(c, dict))
+        if phase == "applied" and not after.get("already_applied") and not after.get("writes_ok") and not (lead_found and not after.get("writes_failed")):
             if not after.get("writes_failed") or self.only_unconfirmed_lead_refusals(out):
                 # The agent ran and wrote nothing (typically: no single lead matches the name). That is NOT "sent": the memo goes
                 # back to the queue so the name can be fixed and sent again. Nothing was written, so sending again is safe.

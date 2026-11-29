@@ -66,5 +66,42 @@ class Digest(unittest.TestCase):
         self.assertNotIn("Blocked or failed", text)
 
 
+class DigestLeadDetails(Digest):
+    """The lead-details row: a status per detail, the choices kept out of the words, a number that went into a note said so."""
+    LEAD = {**PAYLOAD["lead"], "phonenumber": "503 5550142", "address": "9 Mail St", "phone_mode": "replace"}
+
+    def upd(self, fields, action="update", ok=True, text="ok"):
+        return {"id": "u", "tool": "manage_leads", "args": {"action": action, "ids": ["1"], "fields": fields}, "isError": not ok, "text": text}
+
+    def row(self, calls, lead=None, **kw):
+        text = self.digest(calls, payload={**PAYLOAD, "lead": lead or self.LEAD}, **kw)
+        return next(l for l in text.splitlines() if l.startswith("| Lead details"))
+
+    def test_the_choice_is_not_printed_as_a_detail(self):
+        self.assertNotIn("phone_mode", self.row([]))
+
+    def test_a_written_address_does_not_hide_a_phone_that_was_not_written(self):
+        row = self.row([self.upd({"streetAddress": "9 Mail St", "mailAddress": True}, "update_property")])
+        self.assertIn("PART SENT (not written: phone)", row)
+
+    def test_both_written_is_sent_and_the_mail_address_is_not_taken_for_a_property(self):
+        calls = [self.upd({"streetAddress": "9 Mail St", "mailAddress": True}, "update_property"), self.upd({"phones": ["5035550142"]})]
+        text = self.digest(calls, payload={**PAYLOAD, "lead": self.LEAD, "properties": [{"agent_representation": "sell", "address": "1 Oak Ln", "bd": None, "bth": None,
+                                                                                        "sqft": None, "style": None, "value": None, "daysonmarket": None, "description": None}]})
+        self.assertIn("| sent |", next(l for l in text.splitlines() if l.startswith("| Lead details")))
+        self.assertIn("Sell property: 1 Oak Ln | ", text)
+        self.assertRegex(next(l for l in text.splitlines() if l.startswith("| Sell property")), r"\| not sent \|")     # its own call is missing: the mailing address is not counted for it
+
+    def test_a_refused_phone_update_is_shown_as_failed(self):
+        row = self.row([self.upd({"phones": ["5035550142"]}, ok=False, text="lofty-guard: replacing a phone number drops 1 he has now")])
+        self.assertIn("BLOCKED/FAILED", row)
+
+    def test_a_number_that_only_went_into_a_note_says_so(self):
+        note = {"id": "n", "tool": "manage_leads", "args": {"action": "add_note", "lead_id": "1", "fields": {"content": "Phone from memo: 503 5550142 (lead already has 971 258 2088). [memo X]"}},
+                "isError": False, "text": "ok"}
+        row = self.row([note], lead={**PAYLOAD["lead"], "phonenumber": "503 5550142"})
+        self.assertIn("in note: sent", row)
+
+
 if __name__ == "__main__":
     unittest.main()

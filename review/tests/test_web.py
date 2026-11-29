@@ -390,6 +390,82 @@ class NameFix(Base):
         self.assertIsNone(self.row(rid).recheck)
 
 
+class ContactMode(Base):
+    """Replace or add a phone number or email: the choice is in the Edit sheet, default replace, and the card says what will happen."""
+
+    def setUp(self):
+        super().setUp()
+        self.set_flag(True)
+
+    def set_flag(self, on):
+        (self.root / "clients").mkdir(exist_ok=True)
+        (self.root / "clients" / f"{D.CLIENT}.json").write_text(json.dumps({"contact_mode": on}))
+        self.store = R.Store(D.CLIENT, self.root, self.root)
+
+    def test_with_contact_mode_off_the_page_promises_nothing_and_offers_no_choice(self):
+        """The run keeps the old rule (a note, never an overwrite) while the flag is off, so the card must not say "Replaces" and the sheet must not ask."""
+        self.set_flag(False)
+        li = self.lead_li(FULL)
+        self.assertNotIn("Replaces", li)
+        self.assertNotIn("Added as another", li)
+        self.assertNotIn("f_phone_mode", li)
+        self.assertNotIn("f_email_mode", li)
+        self.set_flag(True)
+        self.assertIn("Replaces his phone number", self.lead_li(FULL))
+
+    def lead_li(self, memo_id):
+        rid = f"{memo_id}:lead:0"
+        return re.search(rf'<li [^>]*id="r-{rid.replace(":", "-")}".*?</li>', self.page(), re.S).group(0)
+
+    def test_the_card_says_what_will_happen_to_numbers_he_may_already_have(self):
+        li = self.lead_li(FULL)
+        self.assertIn("Replaces his phone number if he has one", li)
+        self.assertIn("Replaces his email if he has one", li)
+
+    def test_only_a_number_that_is_in_the_row_gets_a_choice_in_the_edit_sheet(self):
+        full = self.lead_li(FULL)
+        self.assertIn('<select name="f_phone_mode">', full)
+        self.assertIn('<select name="f_email_mode">', full)
+        self.assertIn('<option value="replace" selected>Replace it</option>', full)
+        self.assertIn('<option value="add">Add as another number</option>', full)
+        held = self.lead_li(HELD)                                  # Lead Three has an email and no phone
+        self.assertIn('<select name="f_email_mode">', held)
+        self.assertNotIn("f_phone_mode", held)
+
+    def test_saving_the_sheet_with_add_records_the_choice_and_the_card_then_says_so(self):
+        rid = f"{FULL}:lead:0"
+        form = {"action": ["fix"], "row_id": [rid], "fp": [W.fingerprint(self.row(rid))],
+                "f_phonenumber": ["555-0142"], "f_phone_mode": ["add"], "f_email": ["t@example.test"], "f_email_mode": ["replace"], "f_address": [""]}
+        err, _ = W.do_mark(self.store, form)
+        self.assertIsNone(err)
+        self.assertEqual(self.row(rid).new_value["phone_mode"], "add")
+        li = self.lead_li(FULL)
+        self.assertIn("Added as another phone number", li)
+        self.assertIn("Replaces his email if he has one", li)
+
+    def test_a_bad_choice_in_a_forged_form_is_refused(self):
+        rid = f"{FULL}:lead:0"
+        err, _ = W.do_mark(self.store, {"action": ["fix"], "row_id": [rid], "fp": [W.fingerprint(self.row(rid))], "f_phone_mode": ["overwrite"]})
+        self.assertIsNotNone(err)
+        self.assertIsNone(self.row(rid).mark)
+
+    def test_the_fingerprint_changes_with_the_choice_so_a_stale_tab_cannot_overwrite_it(self):
+        rid = f"{FULL}:lead:0"
+        before = W.fingerprint(self.row(rid))
+        self.store.add_mark(rid, "change", {"phone_mode": "add"})
+        self.assertNotEqual(W.fingerprint(self.row(rid)), before)
+        err, _ = W.do_mark(self.store, {"action": ["remove"], "row_id": [rid], "fp": [before]})       # the old tab's Cancel
+        self.assertIsNotNone(err)
+        self.assertEqual(self.row(rid).mark, "change")
+
+    def test_a_sent_memo_shows_no_promise_about_replacing(self):
+        payload = D.payload(D.lead("Test", "Testerson", phonenumber="503 5550142"), [], None, [])
+        for phase, expect in (("held", "Replaces his phone number if he has one"), ("applied", "")):
+            row = R.build_rows("M-1", phase, payload, [], False)[0]
+            row.contact = True
+            self.assertEqual(W.row_view(row)["sub"], expect, phase)
+
+
 class StaleTabs(Base):
     """The fingerprint covers the item's state, not only its words: a post from a page rendered before another tab (or a name
     fix) changed that state is refused, never applied on top of it."""
