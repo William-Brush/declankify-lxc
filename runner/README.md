@@ -53,6 +53,16 @@ When a memo is going to `held`, the runner runs `lookup-batch.sh` (the agent's c
 - A Send that writes nothing now names the name that was looked for ("no single lead named X was found there"). The named text goes in `state.json` (next to `payload.json`); `push.log` keeps the plain message, no client words.
 - The memo is set to `held` first and the check runs after, so a runner stopped during the check never leaves a memo half-extracted. `--lookup` checks the name extraction heard (`payload.json`), not a name the client fixed on the page. A redirect from Lofty is refused, and a single lead whose id the guard cannot use is `unavailable`, not "not found".
 
+## Seeing what happened (admin)
+
+`python3 /opt/declankify/runner/runs_report.py --client <slug> <what>` is read-only and prints to the terminal:
+- `runs`: the latest memos with phase, extract and apply seconds, model turns, output tokens, Lofty writes ok/failed, the name-check result, and why a Send bounced.
+- `memo <memo-id>`: one memo in full: state, every model call (seconds, tokens in/out/reasoning, tokens per second, which tools it called), every Lofty call in order with its answer (guard refusals and Lofty errors marked `[guard]` / `[lofty]`), and the Send log.
+- `errors`: every refusal and failure across all memos, split into the guard (our own safety check said no), Lofty (it answered with an error) and the runner (a run failed, a Send bounced), with counts by kind.
+- `usage [--days N]`: tokens and seconds per day, phase and model, from `<data>/usage/<client>/usage.log.jsonl` (the log starts with the first run after usage tracking was deployed).
+The raw material stays in `derived/<client>/<memo>/`: `apply.events.jsonl` (the full model and tool transcript), `applied.json`, `apply-report.json`, `digest.md`, `usage.<phase>.json`, `lead-check.json`, `state.json`; and `reviews/<client>/push.log.jsonl` (what happened to each Send). The runner's own journal: `journalctl -u declankify-runner@<client>`.
+`runner/refresh_lofty_schema.sh <slug>` re-reads Lofty's tool schemas and shows what changed since `runner/tests/fixtures/lofty-tools.json`; `runner/tests/test_skill_schema.py` checks the skill and the guard against that snapshot.
+
 ## Why two agent runs
 
 The Lofty key sits in Pi's MCP config, so the model can call Lofty directly (Will's choice, 2026-11-27: the tool list and payload shapes are Lofty's, not ours to script). What keeps that safe is that the transcript, which is untrusted, is only ever read by a run that has **no tools** (extract). The run that has Lofty tools sees the already-checked payload, and every call it makes passes `lofty-guard`, which runs inside Pi and cannot be argued with: it checks the tool, the action, the lead id and which `fields` may be set. There are two layers: the key itself, created with only the permissions the skill needs (Lofty API keys take per-resource VIEW / ADD / EDIT / DEL / RUN permissions at creation; and the MCP server enforces them, seen 2026-11-27), and the guard.

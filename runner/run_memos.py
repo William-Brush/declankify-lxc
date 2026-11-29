@@ -45,6 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "review"))   # /opt/declankify/review beside /opt/declankify/runner
 import payload as P  # noqa: E402
+import usage as U  # noqa: E402
 import piparse as PP  # noqa: E402
 try:
     import review as RV  # noqa: E402  (decides what a client's marks mean; the runner never reimplements it)
@@ -146,6 +147,7 @@ class Runner:
         self.reviews = data_dir / "reviews" / client           # the client's marks and requests: outside derived/, never mounted into an agent
         self._store = None
         self.agent_home = home_dir / "pi" / f"agent-{client}"
+        self.usage_dir = data_dir / "usage" / client            # token and timing run log: outside every agent mount, no client words in it
         self.agent = agent or self.run_agent
         self.lookup = lookup or self.run_lookup
         self.log = log
@@ -156,8 +158,29 @@ class Runner:
             p = subprocess.run([self.cfg["agent_command"], self.client, *args], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, timeout=self.cfg["agent_timeout_s"])
             return p.returncode, p.stdout, p.stderr
-        except subprocess.TimeoutExpired:
-            return 124, "", f"agent run exceeded {self.cfg['agent_timeout_s']} s"
+        except subprocess.TimeoutExpired as exc:
+            def text(v):
+                return v.decode("utf-8", "replace") if isinstance(v, bytes) else (v or "")
+            return 124, text(exc.stdout), f"agent run exceeded {self.cfg['agent_timeout_s']} s; " + text(exc.stderr)[-200:]
+
+    def record_usage(self, out: Path, memo_id: str, phase: str, stdout: str, wall_s: float, attempt: int = 1) -> None:
+        """Tokens and seconds per model call -> derived/<memo>/usage.<phase>.json and one line in <data>/usage/<client>/usage.log.jsonl.
+        Never raises and never carries client words (see usage.py)."""
+        try:
+            rec = U.record(phase, memo_id, PP.read_events(stdout), wall_s, self.model_for(phase), attempt)
+            path = out / f"usage.{phase}.json"
+            runs = []
+            if attempt > 1:
+                old = read_json(path)
+                runs = old.get("runs", []) if isinstance(old, dict) else []
+            write_json(path, {"memo_id": memo_id, "phase": phase, "runs": runs + [rec]})
+            U.append_log(self.usage_dir / "usage.log.jsonl", U.log_line(rec))
+        except Exception:   # noqa: BLE001 - bookkeeping must never stop a memo
+            pass
+
+    def model_for(self, phase: str | None) -> str:
+        """The model id for a phase: <phase>_model in the client config if set, else `model`."""
+        return str((self.cfg.get(f"{phase}_model") if phase else None) or self.cfg["model"])
 
     def run_lookup(self, memo_id: str) -> tuple[int, str, str]:
         """lead-lookup.mjs in the agent container (lookup-batch.sh): one read-only Lofty search, no model. Bounded in time."""
@@ -229,9 +252,9 @@ class Runner:
         res = self.lookup_lead(memo_id, out)
         return f"{memo_id}: {res['status'] if res else 'could not be written'} (checks the name extraction heard, in payload.json, not a name fixed on the page)"
 
-    def base_args(self, thinking: str) -> list[str]:
+    def base_args(self, thinking: str, phase: str | None = None) -> list[str]:
         return ["--mode", "json", "--no-session", "--offline", "--no-context-files", "--no-approve", "--no-skills",
-                "--model", self.cfg["model"], "--thinking", thinking, "--system-prompt", ROLE]
+                "--model", self.model_for(phase), "--thinking", thinking, "--system-prompt", ROLE]
 
     # ---- memo discovery ---------------------------------------------------------------------------
     def memo_dirs(self) -> list[Path]:
@@ -321,7 +344,7 @@ class Runner:
         return [str(x) for x in self.cfg["allowed_lead_ids"] if str(x).strip().isdigit()]
 
     def extract(self, memo_id: str, out: Path, ctx: P.Context, transcript: str):
-        args = self.base_args(self.cfg["extract_thinking"]) + [
+        args = self.base_args(self.cfg["extract_thinking"], "extract") + [
             "--no-tools", "--no-mcp", "--no-extensions",
             "--append-system-prompt", f"{SKILL}/SKILL.md", "--append-system-prompt", f"{SKILL}/3-step.md",
             "--append-system-prompt", f"{SKILL}/2-map.md",
@@ -331,7 +354,9 @@ class Runner:
         for attempt in (1, 2):
             msg = message if attempt == 1 else (
                 message + f"\nYour previous reply failed this check: {error}. Reply again with the JSON object only.")
+            t0 = time.monotonic()
             rc, stdout, stderr = self.agent(args + [msg])
+            self.record_usage(out, memo_id, "extract", stdout, time.monotonic() - t0, attempt)
             (out / "extract.events.jsonl").write_text(stdout, encoding="utf-8")
             events = PP.read_events(stdout)
             text, stop = PP.final_assistant(events)
@@ -366,12 +391,14 @@ class Runner:
         self.write_guard(payload.get("lead"))
         srv = self.cfg["mcp_server"]
         tools = ",".join(f"mcp__{srv}__{t}" for t in READ_TOOLS + list(WRITE_TOOLS))
-        args = self.base_args(self.cfg["apply_thinking"]) + [
+        args = self.base_args(self.cfg["apply_thinking"], "apply") + [
             "--tools", tools,
             "--append-system-prompt", f"{SKILL}/SKILL.md", "--append-system-prompt", f"{SKILL}/lofty-mapping.md",
             f"@/out/{memo_id}/payload.apply.json"]
         message = ctx.header("apply") + "The checked payload is attached above. Apply it as lofty-mapping.md says, then give your report."
+        t0 = time.monotonic()
         rc, stdout, stderr = self.agent(args + [message])
+        self.record_usage(out, memo_id, "apply", stdout, time.monotonic() - t0)
         (out / "apply.events.jsonl").write_text(stdout, encoding="utf-8")
         events = PP.read_events(stdout)
         calls = PP.tool_calls(events)
