@@ -1,12 +1,15 @@
 // lead-lookup: ask Lofty, read-only and without a model, whether a memo's lead name will be accepted at Send.
 //
-//   node lead-lookup.mjs <memo-id>        (run in the agent container: see lookup-batch.sh; Node 22+, no dependencies)
+//   node lead-lookup.mjs <memo-id> [final]    (run in the agent container: see lookup-batch.sh; Node 22+, no dependencies)
 //
-// Reads the lead's name from /out/<memo-id>/payload.json (the runner wrote it), makes ONE `search_leads` call with
+// Reads the lead's name from /out/<memo-id>/payload.json (the runner wrote it; with the second argument `final`, from payload.apply.json,
+// the reviewed payload a Send is about to apply, so a name the client fixed is the one searched), makes ONE `search_leads` call with
 // filters.key = "<firstname> <lastname>" (the same search the apply step makes), and prints one JSON line:
-//   {"status": "matched" | "not_found" | "several" | "unavailable", "searched": {"firstname", "lastname"}, "n": <leads returned>}
-// Nothing else leaves this script: no lead ids, no other lead's name, no phone or email. It never writes to Lofty and it never
-// takes a tool name from outside (TOOL is a constant). Decision D13.
+//   {"status": "matched" | "not_found" | "several" | "unavailable", "searched": {"firstname", "lastname"}, "n": <leads returned>,
+//    "candidates": [{"id", "firstname", "lastname", "address"}, ...]}      (D14: up to 10, for matched and several only)
+// `address` is "street, city, state zip" from the lead's own record, or null when the lead has none. `id` is the lead's Lofty id as digits
+// (the runner uses it only if the client picks that lead). Nothing else leaves this script: no phone, no email, no notes. It never writes
+// to Lofty and it never takes a tool name from outside (TOOL is a constant). Decisions D13 and D14.
 //
 // "matched" means exactly what the Send-time guard means: the guard's own `consider` is run on the search result, with the
 // same config shape the runner gives the guard, and the answer is whether it pinned a lead (exactly ONE lead in the whole result,
@@ -28,6 +31,11 @@ const NAME_MAX = 30;                                   // what Lofty keeps of a 
 const DEADLINE_MS = 8000;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/;       // the same rule as review.py, run_memos.py and lookup-batch.sh
 const CONTROL = new RegExp("[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]");   // control characters and line separators
+const CONTROL_ALL = new RegExp(CONTROL.source, "g");
+export const CANDIDATES_MAX = 10;                       // how many leads the page may be shown to choose from
+const NAME_SHOWN_MAX = 60;                              // display text only: cut, never trusted
+const ADDRESS_PART_MAX = 80;
+const ID_DIGITS = /^[0-9]{1,16}$/;                      // Lofty lead ids are numbers; a safe integer has at most 16 digits
 
 export class LookupError extends Error {}
 
@@ -149,6 +157,32 @@ export class McpClient {
   }
 }
 
+// ---- what the client may be shown to tell leads apart (D14) ---------------------------------------------------------------
+const shown = (v, max) => (typeof v === "string" ? v.replace(CONTROL_ALL, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+// "street, city, state zip" from the lead's own record (top-level fields), or null when it has none. Display text only.
+export function addressOf(lead) {
+  const street = shown(lead?.streetAddress, ADDRESS_PART_MAX);
+  const city = shown(lead?.city, ADDRESS_PART_MAX);
+  const region = [shown(lead?.state, ADDRESS_PART_MAX), shown(lead?.zipCode, ADDRESS_PART_MAX)].filter(Boolean).join(" ");
+  return [street, city, region].filter(Boolean).join(", ") || null;
+}
+
+// Up to CANDIDATES_MAX leads, each with a usable id (digits, a safe integer); a lead without one cannot be chosen, so it is left out.
+export function candidatesOf(leads) {
+  const out = [];
+  for (const l of Array.isArray(leads) ? leads : []) {
+    if (out.length >= CANDIDATES_MAX) break;
+    const raw = l?.leadId ?? l?.id;
+    if (typeof raw !== "string" && typeof raw !== "number") continue;
+    if (typeof raw === "number" && !Number.isSafeInteger(raw)) continue;
+    const id = String(raw).trim();
+    if (!ID_DIGITS.test(id) || !Number.isSafeInteger(Number(id))) continue;
+    out.push({ id, firstname: shown(l?.firstName, NAME_SHOWN_MAX), lastname: shown(l?.lastName, NAME_SHOWN_MAX), address: addressOf(l) });
+  }
+  return out;
+}
+
 // ---- deciding ---------------------------------------------------------------------------------------------------------------
 export function nameFrom(payload) {
   const lead = payload && typeof payload === "object" ? payload.lead : null;
@@ -182,14 +216,15 @@ export function classify(result, name) {
   const cfg = { allowedLeadIds: [], leadName: { firstname: name.firstname, lastname: name.lastname || null } };
   const key = [name.firstname, name.lastname].filter(Boolean).join(" ");
   consider(GUARD_TOOL_NAME, { filters: { key } }, result.content, result.structuredContent, false, cfg, state);
-  if (state.pinned) return { status: "matched", n: leads.length };
+  if (state.pinned) return { status: "matched", n: leads.length, candidates: candidatesOf(leads) };
   if (leads.length === 1) {
     // The guard also refuses a single lead whose id is missing or cannot be held exactly. Do not call that "no such lead".
     const id = leads[0]?.leadId ?? leads[0]?.id;
     const idOk = (typeof id === "string" || typeof id === "number") && String(id).trim() !== "" && !(typeof id === "number" && !Number.isSafeInteger(id));
     if (!idOk) return { status: "unavailable", n: 1 };
   }
-  return { status: leads.length > 1 ? "several" : "not_found", n: leads.length };
+  if (leads.length > 1) return { status: "several", n: leads.length, candidates: candidatesOf(leads) };
+  return { status: "not_found", n: leads.length };
 }
 
 export async function lookup({ payload, server, fetchFn, deadlineMs }) {
@@ -216,9 +251,11 @@ async function main(argv) {
   const memoId = argv[2];
   const out = (o) => console.log(JSON.stringify(o));
   if (!SAFE_ID.test(memoId || "")) return out({ status: "unavailable", searched: null, n: 0 });
+  if (argv[3] !== undefined && argv[3] !== "final") return out({ status: "unavailable", searched: null, n: 0 });
+  const file = argv[3] === "final" ? "payload.apply.json" : "payload.json";   // a fixed choice of two files, never a path from outside
   let payload, server;
   try {
-    payload = JSON.parse(readFileSync(join(process.env.LOOKUP_OUT_DIR || "/out", memoId, "payload.json"), "utf8"));
+    payload = JSON.parse(readFileSync(join(process.env.LOOKUP_OUT_DIR || "/out", memoId, file), "utf8"));
     server = readServer(process.env.LOOKUP_MCP_CONFIG || join(process.env.HOME || homedir(), ".pi", "agent", "mcp.json"));
   } catch {
     return out({ status: "unavailable", searched: null, n: 0 });

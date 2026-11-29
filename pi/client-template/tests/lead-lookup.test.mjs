@@ -75,7 +75,8 @@ const onlySearchLeads = (calls) => calls.filter((c) => c.method === "tools/call"
 
 test("one lead with exactly this name: matched, via initialize, initialized, one search", async () => {
   const { result, calls, headers } = await run({ leads: [lead("Test", "Testerson")] }, payload("Test", "Testerson"));
-  assert.deepEqual(result, { status: "matched", n: 1, searched: { firstname: "Test", lastname: "Testerson" } });
+  assert.deepEqual(result, { status: "matched", n: 1, candidates: [{ id: "1150334621352974", firstname: "Test", lastname: "Testerson", address: null }],
+                             searched: { firstname: "Test", lastname: "Testerson" } });
   assert.deepEqual(calls.map((c) => c.method), ["initialize", "notifications/initialized", "tools/call"]);
   assert.deepEqual(calls[2].args, { filters: { key: "Test Testerson" } });
   assert.equal(calls[2].tool, TOOL);
@@ -195,14 +196,59 @@ test("hostile names: control characters and over-long names are refused before a
   assert.equal(calls[2].args.filters.key, "<b>x</b> \"; DROP TABLE leads;--");
 });
 
-test("only search_leads, only filters.key, in every case; the result carries no lead data", async () => {
-  for (const opts of [{ leads: [lead("Test", "Testerson")] }, { mode: "sse", leads: [] }, { mode: "session", leads: [lead("A", "B"), lead("C", "D")] }]) {
+test("only search_leads, only filters.key, in every case; the result carries no phone, email or notes", async () => {
+  for (const opts of [{ leads: [lead("Test", "Testerson")] }, { mode: "sse", leads: [] }, { mode: "session", leads: [lead("A", "B", { leadId: 1 }), lead("C", "D", { leadId: 2 })] }]) {
     const { result, calls } = await run(opts, payload("Test", "Testerson"));
     assert.ok(onlySearchLeads(calls));
-    assert.deepEqual(Object.keys(result).sort(), ["n", "searched", "status"]);
+    const withCandidates = result.status === "matched" || result.status === "several";
+    assert.deepEqual(Object.keys(result).sort(), withCandidates ? ["candidates", "n", "searched", "status"] : ["n", "searched", "status"]);
     const text = JSON.stringify(result);
-    for (const secret of ["secret@example.test", "555-0199", "1150334621352974"]) assert.ok(!text.includes(secret));
+    for (const secret of ["secret@example.test", "555-0199"]) assert.ok(!text.includes(secret));
   }
+});
+
+// ---- D14: candidates, so the client can tell same-named leads apart by address ----
+const addr = { streetAddress: "12 Oak Lane", city: "Albany", state: "OR", zipCode: "97321" };
+test("several leads: every one comes back as a candidate with its address, or null when it has none", async () => {
+  const { result } = await run({ leads: [lead("Test", "Testerson", { leadId: 11, ...addr }), lead("Test", "Testerson", { leadId: 12 }), lead("Test", "Testerson", { leadId: 13, streetAddress: "", city: null, state: undefined, zipCode: "97000" })] }, payload("Test", "Testerson"));
+  assert.equal(result.status, "several");
+  assert.equal(result.n, 3);
+  assert.deepEqual(result.candidates, [
+    { id: "11", firstname: "Test", lastname: "Testerson", address: "12 Oak Lane, Albany, OR 97321" },
+    { id: "12", firstname: "Test", lastname: "Testerson", address: null },
+    { id: "13", firstname: "Test", lastname: "Testerson", address: "97000" },
+  ]);
+});
+test("the one matched lead's address is returned too", async () => {
+  const { result } = await run({ leads: [lead("Test", "Testerson", { leadId: 11, ...addr })] }, payload("Test", "Testerson"));
+  assert.equal(result.status, "matched");
+  assert.equal(result.candidates[0].address, "12 Oak Lane, Albany, OR 97321");
+});
+test("not_found and unavailable never carry candidates", async () => {
+  assert.equal("candidates" in (await run({ leads: [] }, payload("Zed", "Zed"))).result, false);
+  assert.equal("candidates" in (await run({ mode: "500" }, payload("Test", "Testerson"))).result, false);
+  assert.equal("candidates" in (await run({ leads: [lead("Other", "Person")] }, payload("Test", "Testerson"))).result, false);   // one lead, other name: not_found
+});
+test("at most ten candidates, but n is the real count", async () => {
+  const leads = Array.from({ length: 12 }, (_, i) => lead("Test", "Testerson", { leadId: 100 + i }));
+  const { result } = await run({ leads }, payload("Test", "Testerson"));
+  assert.equal(result.n, 12);
+  assert.equal(result.candidates.length, 10);
+  assert.equal(result.candidates[9].id, "109");
+});
+test("a lead whose id cannot be held exactly is left out of the candidates, not guessed", async () => {
+  const { result } = await run({ leads: [lead("Test", "Testerson", { leadId: 21 }), lead("Test", "Testerson", { leadId: 9007199254740993 }), lead("Test", "Testerson", { leadId: "abc" }), lead("Test", "Testerson", { leadId: 22 })] }, payload("Test", "Testerson"));
+  assert.equal(result.status, "several");
+  assert.deepEqual(result.candidates.map((c) => c.id), ["21", "22"]);
+});
+test("display text is cleaned of control characters and cut, never trusted", async () => {
+  const { result } = await run({ leads: [lead("Te\u0000st", "Tester\u2028son", { leadId: 31, streetAddress: "1 <b>Oak</b>\n\tLane" + "x".repeat(200), city: "Al\u0007bany" }), lead("A", "B", { leadId: 32 })] }, payload("Test", "Testerson"));
+  const c = result.candidates[0];
+  assert.equal(c.firstname, "Te st");
+  assert.equal(c.lastname, "Tester son");
+  assert.ok(c.address.length <= 80 * 2 + 4 + 2);
+  assert.ok(!/[\u0000-\u001f]/.test(c.address));
+  assert.match(c.address, /^1 <b>Oak<\/b> Lane/);        // markup is kept as text: the page escapes it
 });
 
 test("readServer: https only, a lofty server is required, only plain string headers survive", () => {
@@ -227,6 +273,23 @@ test("nameFrom and classify behave on odd input", () => {
   assert.throws(() => nameFrom(null));
   assert.equal(classify(null, { firstname: "A", lastname: "B" }).status, "unavailable");
   assert.equal(classify({ isError: true, content: [] }, { firstname: "A", lastname: "B" }).status, "unavailable");
+});
+
+test("command line: `final` reads the reviewed payload; anything else as a second argument is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ll-"));
+  const memo = "RR-20261128-1529-454132";
+  mkdirSync(join(dir, memo));
+  writeFileSync(join(dir, memo, "payload.json"), JSON.stringify(payload("Tess", "Testerson")));
+  writeFileSync(join(dir, memo, "payload.apply.json"), JSON.stringify(payload("Test", "Testerson")));
+  writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { lofty: { url: "https://127.0.0.1:9/mcp", headers: {} } } }));   // nothing listens: the answer is unavailable, but it still says which name was read
+  const run = (...a) => JSON.parse(spawnSync(process.execPath, [SCRIPT, memo, ...a], { encoding: "utf8", timeout: 20000, env: { ...process.env, LOOKUP_OUT_DIR: dir, LOOKUP_MCP_CONFIG: join(dir, "mcp.json") } }).stdout.trim());
+  assert.deepEqual(run().searched, { firstname: "Tess", lastname: "Testerson" });
+  assert.deepEqual(run("final").searched, { firstname: "Test", lastname: "Testerson" });
+  for (const bad of ["payload.apply.json", "../x", "FINAL", ""]) {
+    const o = run(bad);
+    assert.equal(o.status, "unavailable");
+    assert.equal(o.searched, null);
+  }
 });
 
 test("command line: one JSON line with exactly three keys, whatever goes wrong", () => {

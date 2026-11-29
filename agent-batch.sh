@@ -16,4 +16,16 @@ for d in "$DATA/buckets/$SLUG" "$DATA/derived/$SLUG" "$HERE/pi/agent-$SLUG"; do
   [ -d "$d" ] || { echo "missing $d: is '$SLUG' a client? Add it with: bash $HERE/bootstrap.sh --client $SLUG" >&2; exit 1; }
 done
 cd "$HERE"
-AGENT_CLIENT="$SLUG" exec docker compose --profile agents run --rm -T agent "$@" < /dev/null
+# The runner names the container (DECLANKIFY_CONTAINER) so it can stop a run that exceeds its time limit. A leftover container of the
+# same name (a killed runner) is removed first, or the name would fail forever. Without the variable the container is anonymous, as before.
+NAME_ARGS=()
+if [ -n "${DECLANKIFY_CONTAINER:-}" ]; then
+  case "$DECLANKIFY_CONTAINER" in
+    declankify-agent-*[!A-Za-z0-9_-]*|declankify-agent-) echo "bad DECLANKIFY_CONTAINER" >&2; exit 2 ;;
+    declankify-agent-*) ;;
+    *) echo "bad DECLANKIFY_CONTAINER" >&2; exit 2 ;;
+  esac
+  docker rm -f "$DECLANKIFY_CONTAINER" >/dev/null 2>&1 || true
+  NAME_ARGS=(--name "$DECLANKIFY_CONTAINER")
+fi
+AGENT_CLIENT="$SLUG" exec docker compose --profile agents run --rm -T "${NAME_ARGS[@]}" agent "$@" < /dev/null

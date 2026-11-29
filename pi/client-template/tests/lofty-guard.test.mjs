@@ -1,7 +1,7 @@
 // node --test pi/client-template/tests/lofty-guard.test.mjs   (Node 22+, no dependencies)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decide, leadIdsIn, consider, loadConfig } from "../extensions/lofty-guard.js";
+import { decide, leadIdsIn, consider, loadConfig, isNameSearch } from "../extensions/lofty-guard.js";
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -152,4 +152,30 @@ test("config: pin mode needs the reviewed name, or the config is invalid and eve
   assert.equal(loadConfig(write({ ...base, leadName: { firstname: "  " } })), null);
   assert.equal(loadConfig(write({ ...base, leadName: { firstname: "Test", lastname: "Testerson" } })).leadName.firstname, "Test");
   assert.notEqual(loadConfig(write({ ...base, allowedLeadIds: ["1"] })), null);        // a fixed list needs no name
+});
+
+// ---- the pin trusts only a plain name search ----
+const one = [lead(5001, "Test", "Testerson")];
+test("pin gap: a search with any extra argument pins nothing, even when it returns one lead with the reviewed name", () => {
+  for (const extra of [{ limit: 1 }, { cursor: "abc" }, { sort: "A2Z" }, { scope: "leads" }, { group_by: "stage" }, { metric: "count" }, { lead_id: "5001" }, { ids: null }]) {
+    assert.equal(see({ ...nameSearch, ...extra }, one).pinned, null, JSON.stringify(extra));
+  }
+});
+test("pin gap: a second filter, or no key, pins nothing", () => {
+  assert.equal(see({ filters: { key: "Test Testerson", stage: "Active" } }, one).pinned, null);
+  assert.equal(see({ filters: { stage: "Active" } }, one).pinned, null);
+  assert.equal(see({ filters: {} }, one).pinned, null);
+  assert.equal(see({}, one).pinned, null);
+});
+test("pin gap: filters must be an object and key a string", () => {
+  assert.equal(see({ filters: "Test Testerson" }, one).pinned, null);
+  assert.equal(see({ filters: ["Test Testerson"] }, one).pinned, null);
+  assert.equal(see({ filters: { key: 5 } }, one).pinned, null);
+  assert.equal(see(null, one).pinned, null);
+});
+test("pin gap: the plain name search still pins", () => assert.equal(see(nameSearch, one).pinned, "5001"));
+test("isNameSearch is exact", () => {
+  assert.equal(isNameSearch({ filters: { key: "x" } }), true);
+  assert.equal(isNameSearch({ filters: { key: "x" }, limit: 5 }), false);
+  assert.equal(isNameSearch(undefined), false);
 });

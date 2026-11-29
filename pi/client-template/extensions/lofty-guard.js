@@ -17,7 +17,8 @@
 //   - allowedLeadIds non-empty: a fixed list (the old mode).
 //   - allowedLeadIds empty, PIN MODE (the default since 2026-11-28, D8): the one lead that a NAME search for the reviewed
 //     name returns exactly once. A search_leads call with filters.key (never `ids`) whose result holds exactly one lead,
-//     named like leadName, pins that lead for the rest of the run; the first pin stands. Until then every write is blocked.
+//     named like leadName, pins that lead for the rest of the run; the first pin stands. The search must be exactly {filters:{key}}: any
+//     other argument (limit, cursor, sort, scope, ...) pins nothing (isNameSearch). Until then every write is blocked.
 //     So the model cannot be talked, or mistaken, into writing to any other lead, and nobody maintains a list.
 //     (A search and a write in the same turn: the write is decided before the result exists and is blocked; the model
 //     can write in its next turn. That fails closed.)
@@ -68,12 +69,25 @@ export function leadIdsIn(input) {
 
 const norm = (v) => String(v ?? "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 
+// The pin trusts the search result exactly as the model's call produced it, so the call itself must be a plain name search and nothing
+// else: `{filters: {key: "<name>"}}`. Any other argument (limit, cursor, sort, scope, group_by, ids, lead_id, a second filter) could
+// narrow the result to one of two same-named leads, so such a search pins nothing and the writes stay blocked.
+export function isNameSearch(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const top = Object.keys(input);
+  if (top.length !== 1 || top[0] !== "filters") return false;
+  const f = input.filters;
+  if (!f || typeof f !== "object" || Array.isArray(f)) return false;
+  const keys = Object.keys(f);
+  return keys.length === 1 && keys[0] === "key" && typeof f.key === "string";
+}
+
 // Pin mode: look at a finished tool call and, if it was a name search that found exactly the reviewed lead, pin that lead.
 // Never pins from a search by id, from an error, from several hits, or from a lead whose name differs; the first pin stands.
 export function consider(toolName, input, content, structured, isError, cfg, state) {
   if (!cfg || cfg.allowedLeadIds.length || state.pinned || isError) return;
   if (toolName !== PREFIX + "search_leads") return;
-  if (typeof input?.filters?.key !== "string" || (input.ids !== undefined && input.ids !== null)) return;
+  if (!isNameSearch(input)) return;
   let leads = structured?.leads;
   if (!Array.isArray(leads)) {
     try {
