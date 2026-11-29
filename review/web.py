@@ -117,6 +117,20 @@ def name_fp(mv: R.MemoView) -> str:
     return hashlib.sha256(json.dumps({"heard": mv.heard, "edit": mv.name_edit}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
 
 
+def pick_fp(mv: R.MemoView) -> str:
+    """What the person saw in the lead chooser: the check it comes from (its status, the name searched, when it was made), the candidate ids in
+    order, and the current choice. A pick posted from a page rendered before any of that changed (another tab, a new lookup, a name fix) is refused."""
+    lc = mv.lead_check or {}
+    seen = {"status": lc.get("status"), "searched": lc.get("searched"), "checked_at": lc.get("checked_at"),
+            "ids": [c["id"] for c in lc.get("candidates") or []], "pick": (mv.lead_pick or {}).get("id")}
+    return hashlib.sha256(json.dumps(seen, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+
+
+def candidate_label(c: dict) -> str:
+    name = " ".join(x for x in (c.get("firstname"), c.get("lastname")) if x) or "(no name)"
+    return f"{nice_name(name)} · {c['address'] or 'no address on file'}"
+
+
 def anchor(row: R.Row) -> str:
     return "r-" + row.id.replace(":", "-")
 
@@ -398,17 +412,28 @@ def render_fix(row: R.Row, day: date) -> str:
 
 
 def render_lookup(mv: R.MemoView) -> str:
-    """What the runner's Lofty name check found (D13), in plain words. Only the name already on the card is shown: nothing Lofty
-    returned is rendered. 'matched' is the guard's own rule (exactly one lead with this first and last name)."""
+    """What the runner's Lofty name check found (D13), in plain words. 'matched' is the guard's own rule (exactly one lead with this first and
+    last name). Since D14 the address of a found lead is shown, and render_pick lists same-named leads to choose from; both are text from
+    Lofty and are escaped like everything else. No lead id is ever rendered."""
     lc = mv.lead_check
     name = esc(nice_name(mv.lead_name))
     if lc:
         s = lc["status"]
         if s == "matched":
-            return f'<p class="rec-found">{icon("check")}Found in Lofty</p>'
+            where = next((c["address"] for c in lc.get("candidates") or [] if c.get("address")), None)   # the lead's address, so a same-named stranger is noticed
+            return f'<p class="rec-found">{icon("check")}Found in Lofty{(" · " + esc(where)) if where else ""}</p>'
         if s == "not_found":
             return (f'<p class="rec-flag">{icon("warn")}No lead named {name} found in Lofty. If this is a new contact, add them in Lofty '
                     'first, then send. If the name is wrong, fix it.</p>')
+        if s == "several" and lc.get("candidates"):
+            n, named = lc.get("n") or 0, lc.get("named") or 0
+            if mv.lead_pick:
+                return ""                       # the choice is shown by render_pick
+            if named > 1:
+                more = f" {n - named} more came back with other names." if n > named else ""
+                return f'<p class="rec-flag">{icon("warn")}More than one lead in Lofty is named {name}. Choose the right one below before you send.{more}</p>'
+            return (f'<p class="rec-flag">{icon("warn")}Lofty\u2019s search for {name} found {n} leads, and one of them has exactly that name. '
+                    'Confirm that one below before you send.</p>')
         if s == "several":
             n = lc.get("n") or 0
             found = f"found {n} leads" if n > 1 else "found more than one lead"
@@ -418,6 +443,24 @@ def render_lookup(mv: R.MemoView) -> str:
     if mv.lead_check_outdated:
         return '<p class="rec-hint">Lofty checks this name when you press Send.</p>'
     return ""
+
+
+def render_pick(mv: R.MemoView, day: date) -> str:
+    """When the name search found several leads (D14): each candidate with its address, to choose from. A tap posts the existing /mark form with the
+    candidate's position in the list (never an id). After a choice: what was chosen, with Undo. Only leads with exactly the reviewed name are listed."""
+    lc = mv.lead_check
+    if not lc or lc.get("status") != "several" or not lc.get("candidates"):
+        return ""
+    common = hidden(row_id=f"{mv.memo_id}:{R.PICK_ROW}", fp=pick_fp(mv), day=day.isoformat())
+    if mv.lead_pick:
+        return (f'<div class="item-state item-state--name pick-state"><span class="state-pill">{icon("check")}Chosen: {esc(candidate_label(mv.lead_pick))}</span>'
+                f'{_undo_form(common)}</div>')
+    items = "".join(
+        f'<li><form class="pickform" method="post" action="/mark">{common}{hidden(action="fix", cand=i)}'
+        f'<button class="pick-btn"><span class="pick-name">{esc(nice_name(" ".join(x for x in (c.get("firstname"), c.get("lastname")) if x) or "(no name)"))}</span>'
+        f'<span class="pick-addr">{esc(c["address"]) if c["address"] else "No address on file"}</span></button></form></li>'
+        for i, c in enumerate(lc["candidates"]))
+    return f'<ul class="pick-list" aria-label="Which lead is this?">{items}</ul>'
 
 
 def render_name_fix(mv: R.MemoView, day: date) -> str:
@@ -474,6 +517,7 @@ def render_queue_card(item: R.QueueItem, day: date, tz: ZoneInfo, today: date) -
     else:
         parts += [f'<p class="rec-flag">{icon("warn")}{esc(f)}</p>' for f in client_flags(m)]
         parts.append(render_lookup(m))
+        parts.append(render_pick(m, day))
         parts.append(render_name_fix(m, day))
     if m.rows:
         parts.append('<ul class="items">' + "".join(render_row(r, day, not m.queued) for r in m.rows) + "</ul>")
@@ -750,6 +794,22 @@ def do_mark(store: R.Store, form: dict[str, list[str]], by: str = "client") -> t
             if one("fp") != name_fp(mv):
                 return "That item just changed. Please look at it again.", memo_anchor(memo_id)
             new = {k: one(f"f_{k}") for k in ("firstname", "lastname")} if action == "fix" else None
+            store.add_mark(row_id, ACTION_MARK[action], new, by=by)
+            return None, memo_anchor(memo_id)
+        if row_id.endswith(":" + R.PICK_ROW):                       # which of several same-named leads: who the memo is for
+            memo_id = row_id[: -len(R.PICK_ROW) - 1]
+            mv = store.load_memo(memo_id) if R.SAFE_ID.match(memo_id) else None
+            if mv is None:
+                return "That one isn’t there any more.", None
+            if (gate := _closed(mv)):
+                return gate, None
+            if one("fp") != pick_fp(mv):
+                return "That list just changed. Please look at it again.", memo_anchor(memo_id)
+            new = None
+            if action == "fix":
+                if not re.fullmatch(r"[0-9]{1,3}", one("cand")):
+                    return "That didn’t work. Please try again.", None
+                new = {"cand": int(one("cand"))}
             store.add_mark(row_id, ACTION_MARK[action], new, by=by)
             return None, memo_anchor(memo_id)
         mv, row = store.find_row(row_id)

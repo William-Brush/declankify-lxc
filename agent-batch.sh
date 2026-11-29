@@ -20,10 +20,13 @@ cd "$HERE"
 # same name (a killed runner) is removed first, or the name would fail forever. Without the variable the container is anonymous, as before.
 NAME_ARGS=()
 if [ -n "${DECLANKIFY_CONTAINER:-}" ]; then
+  # declankify-agent-<this client>-<rest>: the client is part of the name, so one client's cleanup can never touch another's container
   case "$DECLANKIFY_CONTAINER" in
-    declankify-agent-*[!A-Za-z0-9_-]*|declankify-agent-) echo "bad DECLANKIFY_CONTAINER" >&2; exit 2 ;;
-    declankify-agent-*) ;;
+    "declankify-agent-$SLUG-"?*) ;;
     *) echo "bad DECLANKIFY_CONTAINER" >&2; exit 2 ;;
+  esac
+  case "${DECLANKIFY_CONTAINER#declankify-agent-}" in
+    *[!A-Za-z0-9_-]*) echo "bad DECLANKIFY_CONTAINER" >&2; exit 2 ;;
   esac
   docker rm -f "$DECLANKIFY_CONTAINER" >/dev/null 2>&1 || true
   NAME_ARGS=(--name "$DECLANKIFY_CONTAINER")

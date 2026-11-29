@@ -1,6 +1,6 @@
 # Plan: choose the right lead by address when a name matches several, plus two safety fixes
 
-Branch `feature/lead-choice` (stacked on `docs/service-guide`, which stacks on `feature/apply-speedup`). Draft 1, 2026-11-29. Asked by Will, 2026-11-29: "if there are multiple same names the best
+Branch `feature/lead-choice` (stacked on `docs/service-guide`, which stacks on `feature/apply-speedup`). Draft 2, 2026-11-29 (draft 1 was reviewed by Opus; its findings are folded in: see "Changes after the Opus review" at the end, which replaces anything above it that disagrees). Asked by Will, 2026-11-29: "if there are multiple same names the best
 way to identify them for the end user will be the address associated with the client... The initial lead search should return the found lead's address along with their name as a
 nullable field... If multiple found then the user can correctly choose which is the correct lead." Plus the two gaps the fact-check found in the service guide.
 
@@ -40,3 +40,19 @@ Guard (each extra argument; fixed list unchanged); lookup script (address built,
 1. Candidates cap 10; with more, the card shows the first 10 and says how many there are. OK?
 2. For `matched`, show the address beside "Found in Lofty" (I plan to).
 3. D13's "no ids, no other leads' details stored" is reversed for `matched` and `several`. Recorded in a new decision entry (D14).
+
+
+## Changes after the Opus review (these win over anything above)
+1. **No fixed-list mode for a pick.** A pick in `derived/lead-check.json` (a file an agent container can write) must not become the lock. The guard gets a new config field `expectLeadId`, used in pin mode: on a plain name search (`isNameSearch`), `consider()` pins the lead whose id equals `expectLeadId` AND whose name matches the reviewed name (the same `norm` rule), even when the result holds several leads. So the pick is checked live against Lofty at Send, `leadName` stays required, writing without a search stays blocked, the first pin stands, and a planted id in a file is harmless (it will not be in Lofty's answer). The skill: search by name as usual; with `CONFIRMED LEAD ID` use it only if it is in the result, otherwise stop.
+2. **The page stores the id in the mark** (`reviews/`, never mounted into an agent), not only a fingerprint.
+3. **Only leads whose name matches the reviewed name can be chosen** (guard's `norm` rule, exported as `nameMatches`). The script returns only those as candidates; others are counted ("N other leads came back").
+4. **Total, not page length.** `n` is `_metadata.total` when present (live: `{collection, limit: 25, offset, total, scrollId}`; `total` is the number of matches, `limit` is the page size). `consider()` refuses to pin by name alone when a `total` is present and is not 1.
+5. **No hard Send gate.** A gate can leave a client stuck (the right lead may be past the cap or merged). Instead the card shows the chooser prominently, and a Send with several matches and no valid pick is caught by the preflight (about 2 s, nothing written) and returns to the queue with "More than one lead is named X: choose the right one, then send again". No change to readiness, `Counts` or any `why` text.
+6. **The check and the pick are computed for a queued memo too** (the runner's `push_one` needs them), and validated in `push_one`, with a test through `push_one`.
+7. **push.log gets fixed text** (outcome `returned`); named text goes in `state.json`, as `nothing_message` does.
+8. **`/mark` wiring for `pick:0`:** `PICK_ROW`, `add_pick` (held, not queued, status several, check current for the effective name, index in range, name matches), `do_mark`, `orphaned_marks`, app.js selectors; the fingerprint hashes status, searched, `checked_at`, candidate ids and the current pick.
+9. **Preflight order:** after `revalidate`/`has_content` and after writing `payload.apply.json`. `lookup-batch.sh` accepts an optional third argument that must be exactly `final`. A pick is ignored when `allowed_lead_ids` is set (the list wins). Pick-mode wording for a Send that finds the chosen lead missing. The guard's refusal keeps the substring "no lead has been confirmed" and now says to search with only `filters.key`. `--lookup` voids a pick (it rewrites the check) and says so.
+10. **Hostile text:** strip Unicode format characters (category Cf: bidi overrides, zero-width) in the script and again in `clean_candidates`; buttons keep the 44 px rule.
+11. **Container name** includes the client slug (`declankify-agent-<client>-<memo>-<phase>`), `agent-batch.sh` requires the slug to match, a timeout is a flag (not exit code 124), and under the runner lock any leftover `declankify-agent-<client>-*` container is removed at start.
+12. **Retention:** `candidates` is dropped from `lead-check.json` when the memo is applied, dismissed or failed; the chosen id goes in `sent/<memo>.json`; `check_writes.py` treats the chosen id as the allowed one for that memo.
+13. **Facts corrected:** `n` is now the total; "six searches seen" is from the model's recorded calls on CT110 (argument names only), not re-checkable from the repo.

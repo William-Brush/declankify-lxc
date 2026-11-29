@@ -6,8 +6,10 @@
 // the reviewed payload a Send is about to apply, so a name the client fixed is the one searched), makes ONE `search_leads` call with
 // filters.key = "<firstname> <lastname>" (the same search the apply step makes), and prints one JSON line:
 //   {"status": "matched" | "not_found" | "several" | "unavailable", "searched": {"firstname", "lastname"}, "n": <leads returned>,
-//    "candidates": [{"id", "firstname", "lastname", "address"}, ...]}      (D14: up to 10, for matched and several only)
-// `address` is "street, city, state zip" from the lead's own record, or null when the lead has none. `id` is the lead's Lofty id as digits
+//    "named": <leads on the page with exactly the reviewed name>, "candidates": [{"id", "firstname", "lastname", "address"}, ...]}
+//                                                                             (D14: matched and several only; `n` is Lofty's own total when it gives one)
+// `candidates` are only leads whose name matches the reviewed name by the guard's own rule (nameMatches), at most 10. `address` is
+// "street, city, state zip" from the lead's own record, or null when the lead has none. `id` is the lead's Lofty id as digits
 // (the runner uses it only if the client picks that lead). Nothing else leaves this script: no phone, no email, no notes. It never writes
 // to Lofty and it never takes a tool name from outside (TOOL is a constant). Decisions D13 and D14.
 //
@@ -22,7 +24,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { consider } from "../extensions/lofty-guard.js";
+import { consider, nameMatches, leadIdOf } from "../extensions/lofty-guard.js";
 
 export const TOOL = "search_leads";
 const GUARD_TOOL_NAME = "mcp__lofty__" + TOOL;         // the name the guard recognises
@@ -32,6 +34,7 @@ const DEADLINE_MS = 8000;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/;       // the same rule as review.py, run_memos.py and lookup-batch.sh
 const CONTROL = new RegExp("[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]");   // control characters and line separators
 const CONTROL_ALL = new RegExp(CONTROL.source, "g");
+const FORMAT_CHARS = /\p{Cf}/gu;                        // bidi overrides, zero-width characters: could make one lead's text look like another's
 export const CANDIDATES_MAX = 10;                       // how many leads the page may be shown to choose from
 const NAME_SHOWN_MAX = 60;                              // display text only: cut, never trusted
 const ADDRESS_PART_MAX = 80;
@@ -158,7 +161,7 @@ export class McpClient {
 }
 
 // ---- what the client may be shown to tell leads apart (D14) ---------------------------------------------------------------
-const shown = (v, max) => (typeof v === "string" ? v.replace(CONTROL_ALL, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
+const shown = (v, max) => (typeof v === "string" ? v.replace(FORMAT_CHARS, "").replace(CONTROL_ALL, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
 
 // "street, city, state zip" from the lead's own record (top-level fields), or null when it has none. Display text only.
 export function addressOf(lead) {
@@ -173,12 +176,9 @@ export function candidatesOf(leads) {
   const out = [];
   for (const l of Array.isArray(leads) ? leads : []) {
     if (out.length >= CANDIDATES_MAX) break;
-    const raw = l?.leadId ?? l?.id;
-    if (typeof raw !== "string" && typeof raw !== "number") continue;
-    if (typeof raw === "number" && !Number.isSafeInteger(raw)) continue;
-    const id = String(raw).trim();
-    if (!ID_DIGITS.test(id) || !Number.isSafeInteger(Number(id))) continue;
-    out.push({ id, firstname: shown(l?.firstName, NAME_SHOWN_MAX), lastname: shown(l?.lastName, NAME_SHOWN_MAX), address: addressOf(l) });
+    const id = leadIdOf(l);
+    if (id === null || !ID_DIGITS.test(id.trim())) continue;
+    out.push({ id: id.trim(), firstname: shown(l?.firstName, NAME_SHOWN_MAX), lastname: shown(l?.lastName, NAME_SHOWN_MAX), address: addressOf(l) });
   }
   return out;
 }
@@ -196,35 +196,44 @@ export function nameFrom(payload) {
   return { firstname, lastname };
 }
 
-function leadsIn(result) {
-  if (Array.isArray(result?.structuredContent?.leads)) return result.structuredContent.leads;
-  try {
-    const text = (Array.isArray(result?.content) ? result.content : []).filter((b) => b && b.type === "text").map((b) => b.text).join("");
-    const leads = JSON.parse(text)?.leads;
-    return Array.isArray(leads) ? leads : null;
-  } catch {
-    return null;
+// {leads, total}: the page of leads and Lofty's own count of matches (_metadata.total) when it gives a whole number.
+function parsed(result) {
+  let body = result?.structuredContent;
+  if (!body || !Array.isArray(body.leads)) {
+    try {
+      const text = (Array.isArray(result?.content) ? result.content : []).filter((b) => b && b.type === "text").map((b) => b.text).join("");
+      body = JSON.parse(text);
+    } catch {
+      return null;
+    }
   }
+  if (!body || !Array.isArray(body.leads)) return null;
+  const t = body._metadata?.total;
+  return { leads: body.leads, total: Number.isInteger(t) && t >= 0 ? t : null };
 }
 
-// result: the tools/call result. Returns {status, n}; "matched" only if the guard's own rule pins a lead.
+// result: the tools/call result. Returns {status, n, ...}; "matched" only if the guard's own rule pins a lead. `n` is the total number
+// of leads Lofty says match (the page length when it gives no total). For matched and several, `candidates` are the leads on the page that
+// carry exactly the reviewed name (never more than ten), and `named` is how many there were before the cap.
 export function classify(result, name) {
   if (!result || result.isError) return { status: "unavailable", n: 0 };
-  const leads = leadsIn(result);
-  if (!leads) return { status: "unavailable", n: 0 };
+  const p = parsed(result);
+  if (!p) return { status: "unavailable", n: 0 };
+  const { leads } = p;
+  const n = p.total ?? leads.length;
   const state = { writes: 0, pinned: null };
   const cfg = { allowedLeadIds: [], leadName: { firstname: name.firstname, lastname: name.lastname || null } };
   const key = [name.firstname, name.lastname].filter(Boolean).join(" ");
   consider(GUARD_TOOL_NAME, { filters: { key } }, result.content, result.structuredContent, false, cfg, state);
-  if (state.pinned) return { status: "matched", n: leads.length, candidates: candidatesOf(leads) };
-  if (leads.length === 1) {
+  const same = leads.filter((l) => nameMatches(l, cfg.leadName));
+  const withLeads = { n, named: same.length, candidates: candidatesOf(same) };
+  if (state.pinned) return { status: "matched", ...withLeads };
+  if (leads.length === 1 && n <= 1) {
     // The guard also refuses a single lead whose id is missing or cannot be held exactly. Do not call that "no such lead".
-    const id = leads[0]?.leadId ?? leads[0]?.id;
-    const idOk = (typeof id === "string" || typeof id === "number") && String(id).trim() !== "" && !(typeof id === "number" && !Number.isSafeInteger(id));
-    if (!idOk) return { status: "unavailable", n: 1 };
+    if (leadIdOf(leads[0]) === null) return { status: "unavailable", n: 1 };
   }
-  if (leads.length > 1) return { status: "several", n: leads.length, candidates: candidatesOf(leads) };
-  return { status: "not_found", n: leads.length };
+  if (n > 1 || leads.length > 1) return { status: "several", ...withLeads };
+  return { status: "not_found", n };
 }
 
 export async function lookup({ payload, server, fetchFn, deadlineMs }) {

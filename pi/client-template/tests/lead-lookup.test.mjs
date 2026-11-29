@@ -45,7 +45,7 @@ async function fake(opts = {}) {
       else if (msg.method === "tools/call") {
         if (mode === "rpcerror") return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "nope" } }));
         const leads = opts.leads ?? [];
-        const text = JSON.stringify(opts.rawText ?? { _metadata: { total: leads.length }, leads });
+        const text = JSON.stringify(opts.rawText ?? { _metadata: { total: opts.total ?? leads.length }, leads });
         result = opts.structured
           ? { content: [{ type: "text", text: "see structuredContent" }], structuredContent: { leads }, isError: false }
           : { content: [{ type: "text", text }], isError: mode === "iserror" };
@@ -75,7 +75,7 @@ const onlySearchLeads = (calls) => calls.filter((c) => c.method === "tools/call"
 
 test("one lead with exactly this name: matched, via initialize, initialized, one search", async () => {
   const { result, calls, headers } = await run({ leads: [lead("Test", "Testerson")] }, payload("Test", "Testerson"));
-  assert.deepEqual(result, { status: "matched", n: 1, candidates: [{ id: "1150334621352974", firstname: "Test", lastname: "Testerson", address: null }],
+  assert.deepEqual(result, { status: "matched", n: 1, named: 1, candidates: [{ id: "1150334621352974", firstname: "Test", lastname: "Testerson", address: null }],
                              searched: { firstname: "Test", lastname: "Testerson" } });
   assert.deepEqual(calls.map((c) => c.method), ["initialize", "notifications/initialized", "tools/call"]);
   assert.deepEqual(calls[2].args, { filters: { key: "Test Testerson" } });
@@ -201,7 +201,7 @@ test("only search_leads, only filters.key, in every case; the result carries no 
     const { result, calls } = await run(opts, payload("Test", "Testerson"));
     assert.ok(onlySearchLeads(calls));
     const withCandidates = result.status === "matched" || result.status === "several";
-    assert.deepEqual(Object.keys(result).sort(), withCandidates ? ["candidates", "n", "searched", "status"] : ["n", "searched", "status"]);
+    assert.deepEqual(Object.keys(result).sort(), withCandidates ? ["candidates", "n", "named", "searched", "status"] : ["n", "searched", "status"]);
     const text = JSON.stringify(result);
     for (const secret of ["secret@example.test", "555-0199"]) assert.ok(!text.includes(secret));
   }
@@ -241,14 +241,39 @@ test("a lead whose id cannot be held exactly is left out of the candidates, not 
   assert.equal(result.status, "several");
   assert.deepEqual(result.candidates.map((c) => c.id), ["21", "22"]);
 });
-test("display text is cleaned of control characters and cut, never trusted", async () => {
-  const { result } = await run({ leads: [lead("Te\u0000st", "Tester\u2028son", { leadId: 31, streetAddress: "1 <b>Oak</b>\n\tLane" + "x".repeat(200), city: "Al\u0007bany" }), lead("A", "B", { leadId: 32 })] }, payload("Test", "Testerson"));
+test("display text is cleaned of control, bidi and zero-width characters and cut, never trusted", async () => {
+  const { result } = await run({ leads: [lead("Test", "Testerson", { leadId: 31, streetAddress: "1 <b>Oak</b>\n\tLane" + "x".repeat(200), city: "Al\u0007ba\u200bny", state: "O\u202eR" }), lead("Test", "Testerson", { leadId: 32 })] }, payload("Test", "Testerson"));
   const c = result.candidates[0];
-  assert.equal(c.firstname, "Te st");
-  assert.equal(c.lastname, "Tester son");
   assert.ok(c.address.length <= 80 * 2 + 4 + 2);
-  assert.ok(!/[\u0000-\u001f]/.test(c.address));
+  assert.ok(!/[\u0000-\u001f\u200b\u202e]/.test(c.address));
   assert.match(c.address, /^1 <b>Oak<\/b> Lane/);        // markup is kept as text: the page escapes it
+  assert.match(c.address, /, Al ?bany, OR$/);
+});
+
+// ---- only leads with the reviewed name can be chosen; n is Lofty's total ----
+test("only leads carrying the reviewed name are candidates; the others are counted in n but cannot be chosen", async () => {
+  const { result } = await run({ leads: [lead("Test", "Testerson", { leadId: 41, ...addr }), lead("Test", "Testerson Jr", { leadId: 42 }), lead("Someone", "Else", { leadId: 43 })] }, payload("Test", "Testerson"));
+  assert.equal(result.status, "several");
+  assert.equal(result.n, 3);
+  assert.equal(result.named, 1);
+  assert.deepEqual(result.candidates.map((c) => c.id), ["41"]);
+});
+test("several leads and none with the reviewed name: several, but nothing to choose", async () => {
+  const { result } = await run({ leads: [lead("Someone", "Else", { leadId: 51 }), lead("Another", "Person", { leadId: 52 })] }, payload("Test", "Testerson"));
+  assert.equal(result.status, "several");
+  assert.equal(result.named, 0);
+  assert.deepEqual(result.candidates, []);
+});
+test("Lofty's total is the count: one lead on the page but a total of 3 is several, and the page's lead is still a candidate", async () => {
+  const { result } = await run({ leads: [lead("Test", "Testerson", { leadId: 61 })], total: 3 }, payload("Test", "Testerson"));
+  assert.equal(result.status, "several");
+  assert.equal(result.n, 3);
+  assert.deepEqual(result.candidates.map((c) => c.id), ["61"]);
+});
+test("a last name left out in the review matches on the first name, like the guard", async () => {
+  const { result } = await run({ leads: [lead("Test", "Anything", { leadId: 71 }), lead("Test", "Other", { leadId: 72 })] }, payload("Test", ""));
+  assert.equal(result.status, "several");
+  assert.equal(result.named, 2);
 });
 
 test("readServer: https only, a lofty server is required, only plain string headers survive", () => {

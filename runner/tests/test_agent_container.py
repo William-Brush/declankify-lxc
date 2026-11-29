@@ -24,7 +24,7 @@ import payload as P  # noqa: E402
 import run_memos as RM  # noqa: E402
 
 MEMO = "DEMO-20261128-1529-100030"
-NAME = f"declankify-agent-{MEMO}-apply"
+NAME = f"declankify-agent-{D.CLIENT}-{MEMO}-apply"
 
 
 def runner(**cfg):
@@ -46,7 +46,7 @@ class TheNameTheRunnerGives(unittest.TestCase):
         self.assertEqual(seen["args"], ["/nonexistent/agent-batch.sh", D.CLIENT, "-p", "hi"])
 
     def test_no_name_or_a_bad_name_means_an_anonymous_container(self):
-        for bad in (None, "", "other-name", "declankify-agent-", "declankify-agent-x; rm -rf /", "declankify-agent-" + "a" * 101):
+        for bad in (None, "", "other-name", "declankify-agent-", "declankify-agent-x; rm -rf /", "declankify-agent-" + "a" * 201):
             r = runner()
             r.run_name = bad
             seen = {}
@@ -90,6 +90,13 @@ class WhenTheRunTimesOut(unittest.TestCase):
         self.assertEqual(rc, 124)
         self.assertIn("could NOT be stopped", err)
 
+    def test_a_real_exit_code_of_124_is_not_a_timeout(self):
+        r = runner()
+        r.run_name = NAME
+        with mock.patch.object(RM.subprocess, "run", return_value=subprocess.CompletedProcess([], 124, "", "")):
+            self.assertEqual(r.run_agent([])[0], 124)
+        self.assertFalse(r.timed_out)
+
     def test_an_unnamed_run_has_nothing_to_remove(self):
         r = runner()
         calls = []
@@ -100,6 +107,26 @@ class WhenTheRunTimesOut(unittest.TestCase):
         with mock.patch.object(RM.subprocess, "run", side_effect=fake_run):
             self.assertEqual(r.run_agent([])[0], 124)
         self.assertEqual(len(calls), 1)
+
+
+class TheLeftoverSweep(unittest.TestCase):
+    def test_only_this_clients_run_containers_are_removed(self):
+        calls = []
+        listing = "\n".join([f"declankify-agent-{D.CLIENT}-{MEMO}-apply", f"declankify-agent-{D.CLIENT}-{MEMO}-extract",
+                             "declankify-agent-run-abc123", "declankify-agent-other-X123456789-apply", f"declankify-agent-{D.CLIENT}-bad name-apply"])
+
+        def fake_run(args, **kw):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, listing if args[1] == "ps" else "", "")
+        with mock.patch.object(RM.subprocess, "run", side_effect=fake_run):
+            runner().sweep_containers()
+        self.assertIn(f"name=^declankify-agent-{D.CLIENT}-", calls[0])
+        removed = [c[3] for c in calls[1:]]
+        self.assertEqual(removed, [f"declankify-agent-{D.CLIENT}-{MEMO}-apply", f"declankify-agent-{D.CLIENT}-{MEMO}-extract"])
+
+    def test_no_docker_is_not_an_error(self):
+        with mock.patch.object(RM.subprocess, "run", side_effect=OSError("no docker")):
+            runner().sweep_containers()
 
 
 class ApplyRecordsIt(unittest.TestCase):
@@ -114,6 +141,7 @@ class ApplyRecordsIt(unittest.TestCase):
 
             def agent(args):
                 names.append(holder["r"].run_name)
+                holder["r"].timed_out = True                       # what run_agent sets when the time limit was hit
                 return 124, "", "agent run exceeded 3 s; its container was stopped; "
             r = RM.Runner(D.CLIENT, {"apply_mode": "hold", "allowed_lead_ids": ["100001"]}, root, root, agent=agent, log=lambda *_: None)
             holder["r"] = r
@@ -168,7 +196,8 @@ class TheScript(unittest.TestCase):
         self.assertEqual(lines, ["compose --profile agents run --rm -T agent -p hi"])
 
     def test_a_bad_name_is_refused_before_docker_runs(self):
-        for bad in ("evil", "declankify-agent-", "declankify-agent-a b", "declankify-agent-a;rm", "declankify-agent-$(id)", "x-declankify-agent-a"):
+        for bad in ("evil", "declankify-agent-", "declankify-agent-demo-", "declankify-agent-demo", "declankify-agent-other-" + MEMO + "-apply",
+                    "declankify-agent-demo-a b", "declankify-agent-demo-a;rm", "declankify-agent-demo-$(id)", "x-declankify-agent-demo-a"):
             if self.log.exists():
                 self.log.unlink()
             p, lines = self.run_script(DECLANKIFY_CONTAINER=bad)
