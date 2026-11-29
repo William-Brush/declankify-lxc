@@ -1,6 +1,6 @@
 # Plan: replace or add a phone number or email (contact mode)
 
-Branch: `feature/contact-mode` (cut from `dev`). Status: BUILT (2026-11-29), not merged, not deployed. Draft 1 was reviewed by Opus ("revise", 10 problems); this draft folds them in (see "Review 1" at the end). The BUILD gets its own Opus review. Nothing is built; nothing is deployed.
+Branch: `feature/contact-mode` (cut from `dev`). Status: BUILT and merged to `dev` (2026-11-29, Will: "Yes, merge to dev"); not on `main`, not deployed. Draft 1 was reviewed by Opus ("revise", 10 problems); this draft folds them in (see "Review 1" at the end). The BUILD gets its own Opus review. Nothing is built; nothing is deployed.
 
 **Will's decision, 2026-11-29:** whether a new phone number (or email) replaces the lead's or is added to it is a choice in the Edit sheet ("the edit list"), and the default is **replace**.
 
