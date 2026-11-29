@@ -699,6 +699,16 @@ class ContactMode(QueueBase):
         self.assertEqual(self.lead_row(self.HELD_EMAIL_ONLY).value.get("phone_mode"), None)   # no phone, no choice
         self.assertEqual(self.lead_row(self.HELD_EMAIL_ONLY).value["email_mode"], "replace")
 
+    def test_a_row_knows_whether_contact_mode_is_on_for_the_client(self):
+        self.assertFalse(self.lead_row().contact)                                      # no client config: off
+        (self.root / "clients").mkdir(exist_ok=True)
+        (self.root / "clients" / f"{D.CLIENT}.json").write_text(json.dumps({"contact_mode": True}))
+        self.store = R.Store(D.CLIENT, self.root, self.root)
+        self.assertTrue(self.lead_row().contact)
+        (self.root / "clients" / f"{D.CLIENT}.json").write_text(json.dumps({"contact_mode": "true"}))     # only a real true counts, as in the runner
+        self.store = R.Store(D.CLIENT, self.root, self.root)
+        self.assertFalse(self.lead_row().contact)
+
     def test_accepting_sends_the_default_and_the_final_payload_passes_the_strict_check(self):
         self.accept_all()
         lead = self.store.final_payload(self.store.load_memo(self.FULL))["lead"]
@@ -794,3 +804,18 @@ class ContactMode(QueueBase):
         self.assertEqual(self.memo(self.FULL).reason, "agent run failed (exit 1, stop error)")
         st.write_text(json.dumps({**json.loads(st.read_text()), "phase": "held", "error": None}))
         self.assertEqual(self.memo(self.FULL).reason, "waiting for review (apply_mode hold)")
+
+
+    def test_with_a_chosen_mode_a_number_that_only_went_into_a_note_is_not_written(self):
+        note = D.call("manage_leads", "add_note", {"content": "Phone from memo: 503 5550142 (lead already has 971 258 2088). [memo M-1]"})
+        chosen = D.payload(D.lead("Test", "Testerson", phonenumber="503 5550142", phone_mode="replace"), [], None, [])
+        self.assertEqual(R.build_rows("M-1", "applied", chosen, [note], False)[0].lofty, "not_sent")
+        old_rule = D.payload(D.lead("Test", "Testerson", phonenumber="503 5550142"), [], None, [])
+        self.assertEqual(R.build_rows("M-1", "applied", old_rule, [note], False)[0].via, "note")      # the old rule's note is still read as before
+
+    def test_a_number_the_lead_already_had_is_not_called_unsent(self):
+        read = {**D.call("search_leads", None, {}), "read_contact": {"phones": ["+1 (503) 555-0142"], "emails": []}}
+        payload = D.payload(D.lead("Test", "Testerson", phonenumber="503 5550142", phone_mode="replace"), [], None, [])
+        self.assertEqual(R.build_rows("M-1", "applied", payload, [read], False)[0].lofty, "already")
+        read["read_contact"]["phones"] = ["971 258 2088"]
+        self.assertEqual(R.build_rows("M-1", "applied", payload, [read], False)[0].lofty, "not_sent")

@@ -393,6 +393,26 @@ class NameFix(Base):
 class ContactMode(Base):
     """Replace or add a phone number or email: the choice is in the Edit sheet, default replace, and the card says what will happen."""
 
+    def setUp(self):
+        super().setUp()
+        self.set_flag(True)
+
+    def set_flag(self, on):
+        (self.root / "clients").mkdir(exist_ok=True)
+        (self.root / "clients" / f"{D.CLIENT}.json").write_text(json.dumps({"contact_mode": on}))
+        self.store = R.Store(D.CLIENT, self.root, self.root)
+
+    def test_with_contact_mode_off_the_page_promises_nothing_and_offers_no_choice(self):
+        """The run keeps the old rule (a note, never an overwrite) while the flag is off, so the card must not say "Replaces" and the sheet must not ask."""
+        self.set_flag(False)
+        li = self.lead_li(FULL)
+        self.assertNotIn("Replaces", li)
+        self.assertNotIn("Added as another", li)
+        self.assertNotIn("f_phone_mode", li)
+        self.assertNotIn("f_email_mode", li)
+        self.set_flag(True)
+        self.assertIn("Replaces his phone number", self.lead_li(FULL))
+
     def lead_li(self, memo_id):
         rid = f"{memo_id}:lead:0"
         return re.search(rf'<li [^>]*id="r-{rid.replace(":", "-")}".*?</li>', self.page(), re.S).group(0)
@@ -442,6 +462,7 @@ class ContactMode(Base):
         payload = D.payload(D.lead("Test", "Testerson", phonenumber="503 5550142"), [], None, [])
         for phase, expect in (("held", "Replaces his phone number if he has one"), ("applied", "")):
             row = R.build_rows("M-1", phase, payload, [], False)[0]
+            row.contact = True
             self.assertEqual(W.row_view(row)["sub"], expect, phase)
 
 

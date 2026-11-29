@@ -122,6 +122,7 @@ class Row:
     new_value: dict | None = None
     stale: bool = False        # a mark exists under this id, but for different content (the memo was re-extracted)
     recheck: str | None = None  # the name was fixed after this row was looked at, and the row still has the old spelling (that spelling)
+    contact: bool = False      # contact mode is on for this client: the page may offer the replace-or-add choice and say what will happen
 
     @property
     def lofty_text(self) -> str:
@@ -269,7 +270,8 @@ def build_rows(memo_id: str, phase: str, payload: dict, calls: list[dict], alrea
         for num, mode in P.MODE_KEYS:     # explicit on the row, default replace: so a mark made before this existed no longer matches (it goes stale)
             if details.get(num):
                 value[mode] = lead.get(mode) if lead.get(mode) in P.CONTACT_MODES else "replace"
-        specs.append(dict(kind="lead", call="lead", value=value, via=None, words="", details=details,
+        chosen = {m: lead[m] for _, m in P.MODE_KEYS if lead.get(m)}        # a chosen replace/add: a note alone is not the number written
+        specs.append(dict(kind="lead", call="lead", value=value, via=None, words="", details={**details, **chosen},
                           summary="Lead details: " + ", ".join(f"{k} {v}" for k, v in details.items())))
     for p in payload.get("properties") or []:
         buy = p.get("agent_representation") == "buy"
@@ -309,7 +311,8 @@ def build_rows(memo_id: str, phase: str, payload: dict, calls: list[dict], alrea
     rows, counts = [], {k: 0 for k in KINDS}
     for s, m in zip(specs, matched):
         if s["kind"] == "lead":      # a status per detail: a written address must not hide a phone that was skipped
-            lofty, err, via = P.lead_status(s["details"], (m or []) + note_calls, already)
+            reads = [c for c in calls if c.get("tool") == "search_leads" and c.get("read_contact")]       # what the run read: "he already had it"
+            lofty, err, via = P.lead_status(s["details"], (m or []) + note_calls + reads, already)
             s["via"] = via
         else:
             lofty, err = _status(m or [], already)
@@ -349,6 +352,7 @@ class Store:
         cfg = cfg if isinstance(cfg, dict) else {}
         self.tz = cfg.get("timezone", DEFAULT_TZ)
         self.default_reminder_time = cfg.get("default_reminder_time", DEFAULT_REMINDER_TIME)
+        self.contact_mode = cfg.get("contact_mode") is True      # same reading as the runner: only a real true
 
     # ---- reading ----
     def memo_ids(self) -> list[str]:
@@ -396,6 +400,8 @@ class Store:
                       blocking=[str(b) for b in state.get("blocking") or []])
         if isinstance(payload, dict):
             mv.rows = build_rows(memo_id, phase, payload, calls, already)
+            for r in mv.rows:
+                r.contact = self.contact_mode
             mv.review_notes = [str(n) for n in (original or payload).get("review_notes") or []]
         for c in calls:
             if c.get("isError"):

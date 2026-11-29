@@ -172,7 +172,7 @@ def row_view(row: R.Row) -> dict:
         body = "".join(f'<span class="kv"><span class="k">{lab}</span> {esc(str(val))}</span>' for lab, val in kv)
         # What will happen to a number or email he already has (decided by the client in the Edit sheet; default replace). Only while it can still change.
         sub = " · ".join(CONTACT_WORDS[(k, v[m])] for k, m in (("phonenumber", "phone_mode"), ("email", "email_mode"))
-                         if v.get(k) and v.get(m) in R.P.CONTACT_MODES) if row.phase == "held" else ""
+                         if v.get(k) and v.get(m) in R.P.CONTACT_MODES) if row.phase == "held" and row.contact else ""
         return {"meta": "", "html": body or "Contact details", "text": " · ".join(f"{lab} {val}" for lab, val in kv), "sub": sub, "quote": ""}
     if row.kind == "property":
         bits = []
@@ -206,10 +206,10 @@ def fix_fields(row: R.Row) -> list[tuple[str, str, str, str]]:
         return [("notes", "textarea", "Note", v.get("notes") or "")]
     if row.kind == "lead":
         fields = [("phonenumber", "text", "Phone", v.get("phonenumber") or "")]
-        if v.get("phone_mode"):
+        if v.get("phone_mode") and row.contact:       # with contact mode off the page makes no promise: the run keeps the old rule
             fields.append(("phone_mode", "select", CONTACT_CHOICES["phone_mode"][0], v["phone_mode"]))
         fields.append(("email", "text", "Email", v.get("email") or ""))
-        if v.get("email_mode"):
+        if v.get("email_mode") and row.contact:
             fields.append(("email_mode", "select", CONTACT_CHOICES["email_mode"][0], v["email_mode"]))
         fields.append(("address", "text", "Address", v.get("address") or ""))
         return fields

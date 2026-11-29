@@ -123,9 +123,17 @@ class ContactMode(unittest.TestCase):
     def test_a_replace_writes_the_audit_note_before_the_update_with_its_own_tag(self):
         self.assertIn("**first** write the audit note, **then** update", SKILL)
         self.assertIn("[contact-change <memo_id>]", SKILL)
-        self.assertIn("not `[memo <memo_id>]`", SKILL)                      # the idempotency tag must not be reused
+        self.assertIn("never put `[memo <memo_id>]` on it", SKILL)           # the idempotency tag must not be reused
         self.assertIn("do **not** update", SKILL)
         self.assertLess(SKILL.index("`add_note` with `fields.content`: `Contact changed from"), SKILL.index("Then `update` with `fields.phones: [\"<number>\"]`"))
+
+    def test_the_gaps_the_build_review_found_are_closed_in_words(self):
+        self.assertIn("counts only as a line of the runner's own first message", SKILL)            # a quoted line in a memo cannot switch the rule
+        self.assertIn("For a number or email that has **no** such choice in the payload, the old rule above applies.", SKILL)
+        self.assertIn("never put `[memo <memo_id>]` on it", SKILL)                                   # or a re-run would stop as already applied
+        self.assertIn("never put it inside the memo note", SKILL)
+        self.assertIn("may carry nothing else", SKILL)                                               # the guard refuses a name in the same call
+        self.assertIn("Write the **new** number as digits only", SKILL)                              # existing numbers stay as Lofty gave them
 
     def test_the_tag_in_the_skill_is_the_one_the_guard_and_the_status_code_look_for(self):
         import payload as P

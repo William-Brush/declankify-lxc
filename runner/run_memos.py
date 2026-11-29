@@ -520,6 +520,12 @@ class Runner:
         events = PP.read_events(stdout)
         calls = PP.tool_calls(events)
         text, stop = PP.final_assistant(events)
+        for c in calls:      # what Lofty said the lead holds, kept apart because the call's text is cut short below (see P.read_contact)
+            a = c.get("args") or {}
+            if c["tool"] == "search_leads" and not c["isError"] and isinstance(a.get("ids"), list) and len(a["ids"]) == 1:
+                held = P.read_contact(c["text"])
+                if held is not None:
+                    c["read_contact"] = held
         write_json(out / "applied.json", [{**c, "text": c["text"][:600]} for c in calls])
         try:
             report, _ = P.parse_reply(text)
@@ -597,7 +603,8 @@ class Runner:
         modes = {m for _, m in P.MODE_KEYS}
         details = {k: v for k, v in lead.items() if v and k not in ("firstname", "lastname") and k not in modes}
         if details:
-            lofty, _err, via = P.lead_status(details, calls, already)
+            chosen = {m: lead[m] for _, m in P.MODE_KEYS if lead.get(m)} if self.contact_on else {}   # a chosen replace/add means a note alone is not the number written (flag off: the old rule, a note is what it does)
+            lofty, _err, via = P.lead_status({**details, **chosen}, calls, already)
             word = {"sent": "in note: sent" if via == "note" else "sent", "failed": "BLOCKED/FAILED", "not_sent": "not sent",
                     "already": "already in Lofty (earlier run)",
                     "partial": "PART SENT (" + str(_err) + ")"}[lofty]
@@ -743,7 +750,10 @@ class Runner:
                     return early
         phase = self.apply(memo_id, out, ctx, final, chosen)
         after = read_json(out / "state.json") or {}
-        if phase == "applied" and not after.get("already_applied") and not after.get("writes_ok"):
+        # The run read the lead by id and Lofty answered: the lead WAS found, so "nothing written" can be a real finish (contact mode: the lead
+        # already holds the number the memo gave). Only a run that never reached the lead is sent back to the queue as a name problem.
+        lead_found = any(c.get("read_contact") for c in (read_json(out / "applied.json") or []) if isinstance(c, dict))
+        if phase == "applied" and not after.get("already_applied") and not after.get("writes_ok") and not (lead_found and not after.get("writes_failed")):
             if not after.get("writes_failed") or self.only_unconfirmed_lead_refusals(out):
                 # The agent ran and wrote nothing (typically: no single lead matches the name). That is NOT "sent": the memo goes
                 # back to the queue so the name can be fixed and sent again. Nothing was written, so sending again is safe.

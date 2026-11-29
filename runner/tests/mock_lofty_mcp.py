@@ -95,6 +95,8 @@ class H(BaseHTTPRequestHandler):
             if p["name"] == "manage_leads" and a.get("action") == "add_note":
                 with LOCK:
                     NOTES.setdefault(str(a.get("lead_id")), []).append(str((a.get("fields") or {}).get("content", "")))
+                    note_id = 202380000 + sum(len(v) for v in NOTES.values())
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"noteId": note_id}))})      # Lofty's own answer to a saved note
             if p["name"] == "manage_leads" and a.get("action") == "update":
                 # Lofty's `update` SETS THE WHOLE phones / emails list (probed on the test lead, 2026-11-29): what is sent is what the lead has afterwards
                 for i in a.get("ids", []):

@@ -198,6 +198,28 @@ const parsedBody = (content, structured) => {
 };
 const stringList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()) : []);
 
+// The lead's current phones and emails from a read, or null when the record is not one this guard understands. A wrong picture of what he has
+// (numbers instead of strings, a key that is not there, a status list that says there are more numbers than the list shows) must never read as
+// "he has none": the update that follows would then drop numbers with no audit note. Both lists must be there, as arrays of strings. (Seen on the
+// test lead: both are always present when he has values. How Lofty shows a lead with NO phone or email is not verified: if it leaves the key out,
+// this refuses, which fails closed and shows up as a refused write; relax it only after reading such a lead.)
+export function contactLists(lead) {
+  if (!lead || typeof lead !== "object") return null;
+  const clean = (v) => Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim());
+  if (!clean(lead.phones) || !clean(lead.emails)) return null;
+  if (Array.isArray(lead.phoneStatuses) && lead.phoneStatuses.length > lead.phones.length) return null;      // Lofty keeps one status per phone
+  return { phones: stringList(lead.phones), emails: stringList(lead.emails) };
+}
+
+// Did Lofty say a note was saved? Its own answer to add_note is {"noteId": 123} (seen 2026-11-27 and 2026-11-29); a batch-shaped answer counts
+// only when every entry is ok. Anything else, including an answer that says nothing, is not a saved note.
+const noteSaved = (content, structured) => {
+  const b = parsedBody(content, structured);
+  if (!b || typeof b !== "object" || b.error) return false;
+  if (b.noteId !== undefined && b.noteId !== null && String(b.noteId).trim()) return true;
+  return Array.isArray(b.results) && b.results.length > 0 && b.results.every((r) => r && r.ok === true);
+};
+
 // Learn from a finished call, for the contact rules: (1) a read of ONE lead by id gives its current phones and emails; (2) a read of a lead's
 // notes gives the notes already in Lofty (an audit note from an earlier try); (3) a successful add_note is remembered too.
 export function observe(toolName, input, content, structured, isError, state) {
@@ -209,18 +231,33 @@ export function observe(toolName, input, content, structured, isError, state) {
     const id = String(input.ids[0]);
     const body = parsedBody(content, structured);
     const lead = body?.results?.[0]?.ok === true ? body.results[0].data?.lead : (Array.isArray(body?.leads) && body.leads.length === 1 ? body.leads[0] : null);
-    if (lead && leadIdOf(lead) === id) state.contact[id] = { phones: stringList(lead.phones), emails: stringList(lead.emails) };
+    const lists = lead && leadIdOf(lead) === id ? contactLists(lead) : null;
+    if (lists) state.contact[id] = lists;
+    else delete state.contact[id];                      // a read we cannot trust must not leave an older picture standing
   } else if (tool === "search_lead_activities" && input?.lead_id !== undefined) {
     const body = parsedBody(content, structured);
     const id = String(input.lead_id);
     if (Array.isArray(body?.notes)) (state.notes[id] ??= []).push(...body.notes.map((n) => String(n?.content ?? "")));
-  } else if (tool === "manage_leads" && input?.action === "add_note") {
+  } else if (tool === "manage_leads" && input?.action === "add_note" && noteSaved(content, structured)) {
     const id = String(input.lead_id ?? (Array.isArray(input.ids) ? input.ids[0] : ""));
     (state.notes[id] ??= []).push(String(input.fields?.content ?? ""));
   }
 }
 
 const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+// Is this dropped value listed in the audit note? The tag (which holds the memo id and its digits) is cut out first. A phone of ten digits or
+// more matches as a run of digits; a shorter one must be a number of its own (no digits borrowed from its neighbours). An email must stand
+// alone: a@b.com is not inside aa@b.com.
+const stripTag = (n) => String(n).replace(/\[contact-change [^\]]*\]/g, " ");
+const phoneInNote = (note, key) => {
+  const t = stripTag(note);
+  return key.length >= 10 ? digitsOf(t).includes(key) : t.split(/[^\d\s().+\-]+/).some((p) => digitsOf(p) === key);
+};
+const emailInNote = (note, email) => {
+  const esc = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^a-z0-9._%+-])${esc}($|[^a-z0-9._%+-])`, "i").test(stripTag(note));
+};
 
 // null to allow, or a reason. `kind` is "phone" or "email"; `list` is what the model wants Lofty to hold afterwards.
 function checkContactList(kind, list, entry, current, notes, memoId) {
@@ -241,16 +278,22 @@ function checkContactList(kind, list, entry, current, notes, memoId) {
   if (!sameList(got, [want])) return `lofty-guard: replacing a ${noun}: the list must be exactly the new one`;
   const dropped = have.filter((v) => v !== want);
   if (dropped.length === 0) return null;
+  if (dropped.some((v) => !v)) return `lofty-guard: he has a ${noun} with nothing in it that can be matched, so it cannot be replaced here: ask a person`;
   const tag = `${CONTACT_TAG}${memoId}]`;
-  const listed = (n) => n.includes(tag) && dropped.every((v) => (kind === "phone" ? digitsOf(n).includes(v) : n.toLowerCase().includes(v)));
+  const listed = (n) => n.includes(tag) && dropped.every((v) => (kind === "phone" ? phoneInNote(n, v) : emailInNote(n, v)));
   return notes.some(listed) ? null : `lofty-guard: replacing a ${noun} drops ${dropped.length} he has now: first write a note that contains the tag ${tag} and lists every ${noun} being replaced, wait for it to succeed, then update`;
 }
 
-function contactRule(input, cfg, state, leadId) {
+function contactRule(input, cfg, state, ids) {
   const f = input.fields ?? {};
   const phones = Object.prototype.hasOwnProperty.call(f, "phones");
   const emails = Object.prototype.hasOwnProperty.call(f, "emails");
   if (!phones && !emails) return null;
+  const named = new Set(ids.map(String));
+  if (named.size !== 1 || (Array.isArray(input.ids) && input.ids.length !== 1)) return "lofty-guard: a phone or email update must name exactly one lead";
+  const leadId = [...named][0];
+  const other = Object.keys(f).filter((k) => k !== "phones" && k !== "emails");
+  if (other.length) return `lofty-guard: a phone or email update may not also set ${other.join(", ")}: send it on its own`;
   const cur = state.contact?.[leadId];
   if (!cur) return `lofty-guard: read this lead first (search_leads with only ids: ["${leadId}"]) and wait for the result, so his current phones and emails are known, then change them`;
   const notes = state.notes?.[leadId] ?? [];
@@ -306,7 +349,7 @@ export function decide(toolName, input, cfg, state) {
     }
   }
   if (cfg.contact && tool === "manage_leads" && action === "update") {
-    const why = contactRule(input, cfg, state, String(ids[0]));
+    const why = contactRule(input, cfg, state, ids);
     if (why) return why;
   }
   if (state.writes >= cfg.maxWritesPerRun) return `lofty-guard: write limit of ${cfg.maxWritesPerRun} per run reached`;

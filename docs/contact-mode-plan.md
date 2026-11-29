@@ -1,6 +1,6 @@
 # Plan: replace or add a phone number or email (contact mode)
 
-Branch: `feature/contact-mode` (cut from `dev`). Status: DRAFT 2 (2026-11-29). Draft 1 was reviewed by Opus ("revise", 10 problems); this draft folds them in (see "Review 1" at the end). The BUILD gets its own Opus review. Nothing is built; nothing is deployed.
+Branch: `feature/contact-mode` (cut from `dev`). Status: BUILT (2026-11-29), not merged, not deployed. Draft 1 was reviewed by Opus ("revise", 10 problems); this draft folds them in (see "Review 1" at the end). The BUILD gets its own Opus review. Nothing is built; nothing is deployed.
 
 **Will's decision, 2026-11-29:** whether a new phone number (or email) replaces the lead's or is added to it is a choice in the Edit sheet ("the edit list"), and the default is **replace**.
 
@@ -98,3 +98,25 @@ D12 path: tests on the branch, Opus build review, merge to `dev` (`--no-ff`), Wi
 | 8 | Stale-label fix too small | cleared at `applying`, `error` before `reason` |
 | 9 | Live test too thin | probe first, two-number lead, emails, read back, restore |
 | 10 | Rule 2 exception unnamed | exception text named, synced, tested |
+
+
+## Build review (Opus, 2026-11-29): what was found and what changed
+The build (commit 22ba5f8) was reviewed against the plan and the code; verdict "revise". Every finding was checked; the six guard findings were reproduced with a throwaway script (each was allowed before the fix) and now have tests.
+
+| # | Finding | Now |
+|---|---|---|
+| 1 | The guard read a lead record it did not understand (numbers for phones, a missing key) as "he has none", so a replace was allowed with no audit note | `contactLists`: both lists must be arrays of non-empty strings and `phoneStatuses` may not outnumber `phones`; anything else records nothing and the update is refused ("read this lead first"). **Not verified on real Lofty:** how a lead with NO phone or email is shown (if the key is left out, a write to such a lead is refused: fail closed; the live test must include it) |
+| 2 | An update naming several leads checked only the first | exactly one lead id across `ids`, `lead_id`, `leadId` |
+| 3 | With the flag off the page said "Replaces his phone number" and offered the choice while the run only wrote a note | the page reads `contact_mode` from the client config (same rule as the runner: only a real `true`); off: no card words, no select |
+| 4 | A failed `add_note` could count as the audit note | a note counts only when Lofty's answer says it was saved (`{"noteId": ...}`, the shape seen on the real test lead twice, or a batch where every entry is ok) |
+| 5 | The audit-note match was loose (digits across neighbours, an empty key, substring emails) | the tag is cut out before matching; a number of ten digits or more matches as a digit run, a shorter one must stand alone; an email must stand alone; a stored value with nothing to match is refused ("ask a person") |
+| 6 | False "in note: sent" with the flag on; "already on the lead" showed "not sent" | with a chosen mode a note alone is not the number written; the runner keeps what the run's own read of the lead showed (`read_contact` in `applied.json`) and a number he already held is "already in Lofty" |
+| 7 | Gaps in the skill text | no choice in the payload means the old rule; the audit note is its own note and never carries `[memo ...]`; the `CONTACT UPDATES` line counts only in the runner's first message; digits-only is for the NEW number |
+| 8 | Missing tests | added: unreadable lead records, several ids, failed note answers, empty-digit keys, tag digits, short numbers, email boundaries, another lead's note, note + update in one turn (guard and e2e), no number on the lead, number already there, email |
+| 9 | "No other update fields" was not built | a phone or email update may carry nothing else |
+
+Found while fixing 6: a Send that found the lead but had nothing to write (the number is already there) was sent back to the queue as "no single lead named ..." Now a run that read the lead by id and got an answer counts as a finish.
+
+**What a flag-off deploy changes (not nothing, though the run is identical):** the lead row's status is per detail (a reformatted mailing address still matches: letters and digits only); a mailing-address `update_property` counts as the lead row in the digest, not a property; `reason` is cleared when the run starts applying and a failed memo shows its `error` before `reason`; Accept after an edit is refused for every row kind; every held memo's lead row goes stale once (marks made before are looked at again, and a Send already queued is refused with "look again and send again").
+
+Suites at this commit: guard 110, runner 212 (with real Pi 1.7 and the mocks; 1 skipped), review 415, wrapper script all ok.

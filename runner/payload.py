@@ -377,18 +377,47 @@ def _call_action(c: dict) -> str | None:
     return (c.get("args") or {}).get("action")
 
 
+def read_contact(text) -> dict | None:
+    """The phones and emails in a read of ONE lead by id (Lofty's own answer, parsed from its full text), or None. The runner keeps this next to the
+    call (the call's text is cut short in applied.json), so "he already had that number" can be told from "it was never written"."""
+    try:
+        body = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    lead = None
+    if isinstance(body, dict):
+        res = body.get("results")
+        if isinstance(res, list) and len(res) == 1 and isinstance(res[0], dict) and res[0].get("ok") is True:
+            lead = (res[0].get("data") or {}).get("lead")
+        elif isinstance(body.get("leads"), list) and len(body["leads"]) == 1:
+            lead = body["leads"][0]
+    if not isinstance(lead, dict):
+        return None
+    ok = lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v)   # noqa: E731
+    if not ok(lead.get("phones")) or not ok(lead.get("emails")):
+        return None
+    return {"phones": list(lead["phones"]), "emails": list(lead["emails"])}
+
+
+def _addr_key(v) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(v or "").casefold())
+
+
 def lead_field_status(lead: dict, calls: list[dict]) -> dict[str, tuple[str, str | None]]:
     """For each contact detail the payload wants written (phone, email, mailing address): was it written by a call that names it?
-    'sent' (an update/update_property with this value), 'note' (only mentioned in a note, which is what happens when the lead already
-    holds a different value and the run followed the old rule), 'failed' (the last call for it was refused; the text is the refusal) or
-    'not_sent'. The audit note of a replace carries the new number too, so a note with the contact-change tag never counts as 'note'."""
+    'sent' (an update/update_property with this value), 'there' (the run's own read shows the lead already held it, so nothing needed writing),
+    'note' (only mentioned in a note: what the OLD rule does when the lead already has a value), 'failed' (the last call for it was refused; the
+    text is the refusal) or 'not_sent'. When the lead carries the client's replace-or-add choice (contact mode), a number that only went into a
+    note is NOT written: 'note' counts only under the old rule. The audit note of a replace carries the new number too, so a note with the
+    contact-change tag never counts as 'note'."""
     writes = [c for c in calls if c.get("tool") == "manage_leads"]
     notes = [c for c in writes if _call_action(c) == "add_note" and CONTACT_TAG not in str(_call_fields(c).get("content") or "")]
+    held = next((c["read_contact"] for c in calls if c.get("tool") == "search_leads" and isinstance(c.get("read_contact"), dict)), None)
 
-    def judge(direct: list[dict], via_note: list[dict]) -> tuple[str, str | None]:
+    def judge(direct: list[dict], via_note: list[dict], there: bool) -> tuple[str, str | None]:
         pool = direct or via_note
         if not pool:
-            return "not_sent", None
+            return ("there" if there else "not_sent"), None
         if pool[-1].get("isError"):
             return "failed", str(pool[-1].get("text") or "")[:220]
         return ("sent" if direct else "note"), None
@@ -398,25 +427,25 @@ def lead_field_status(lead: dict, calls: list[dict]) -> dict[str, tuple[str, str
     if phone:
         direct = [c for c in writes if _call_action(c) == "update"
                   and any(same_phone(x, phone) for x in (_call_fields(c).get("phones") if isinstance(_call_fields(c).get("phones"), list) else []))]
-        via = [c for c in notes if _digits(phone) and _digits(phone) in _digits(_call_fields(c).get("content"))]
-        out["phonenumber"] = judge(direct, via)
+        via = [] if lead.get("phone_mode") else [c for c in notes if _digits(phone) and _digits(phone) in _digits(_call_fields(c).get("content"))]
+        out["phonenumber"] = judge(direct, via, bool(held) and any(same_phone(x, phone) for x in held["phones"]))
     if email:
         want = str(email).strip().casefold()
         direct = [c for c in writes if _call_action(c) == "update"
                   and any(str(x).strip().casefold() == want for x in (_call_fields(c).get("emails") if isinstance(_call_fields(c).get("emails"), list) else []))]
-        via = [c for c in notes if want in str(_call_fields(c).get("content") or "").casefold()]
-        out["email"] = judge(direct, via)
+        via = [] if lead.get("email_mode") else [c for c in notes if want in str(_call_fields(c).get("content") or "").casefold()]
+        out["email"] = judge(direct, via, bool(held) and any(str(x).strip().casefold() == want for x in held["emails"]))
     if address:
         direct = [c for c in writes if _call_action(c) == "update_property" and _call_fields(c).get("mailAddress")
-                  and str(_call_fields(c).get("streetAddress") or "").strip().casefold() == str(address).strip().casefold()]
-        out["address"] = judge(direct, [])
+                  and _addr_key(_call_fields(c).get("streetAddress")) == _addr_key(address)]
+        out["address"] = judge(direct, [], False)
     return out
 
 
 def lead_status(lead: dict, calls: list[dict], already: bool) -> tuple[str, str | None, str | None]:
     """One status for the lead-details row: (lofty, error, via). lofty is sent | failed | not_sent | already | partial; via is "note" when
-    every written detail went into a note only. A row is 'sent' only if every detail in it was written (a written address must not
-    hide a phone that was skipped)."""
+    every written detail went into a note only. A row is 'sent' only if every detail in it was written or was already on the lead (a written
+    address must not hide a phone that was skipped)."""
     st = lead_field_status(lead, calls)
     if not st:
         return ("already" if already else "not_sent"), None, None
@@ -424,8 +453,10 @@ def lead_status(lead: dict, calls: list[dict], already: bool) -> tuple[str, str 
         if s == "failed":
             return "failed", err, None
     vals = [s for s, _ in st.values()]
-    if all(v in ("sent", "note") for v in vals):
-        return "sent", None, ("note" if all(v == "note" for v in vals) else None)
+    if all(v == "there" for v in vals):
+        return "already", None, None
+    if all(v in ("sent", "note", "there") for v in vals):
+        return "sent", None, ("note" if all(v in ("note", "there") for v in vals) and "note" in vals else None)
     if all(v == "not_sent" for v in vals):
         return ("already" if already else "not_sent"), None, None
     missing = [LEAD_FIELD_LABELS[f] for f, (s, _) in st.items() if s == "not_sent"]
