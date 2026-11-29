@@ -1,0 +1,610 @@
+/* DeClankify review page: app.css
+ *
+ * One stylesheet, served by web.py as /app.css?v=<hash> (public, immutable; CSP: style-src 'self', so no inline styles anywhere). No external fonts, no images: icons are inline SVG in the
+ * markup and inherit currentColor. Every animation touches transform/opacity only, except the progress ring's
+ * stroke-dashoffset (one small SVG element) and the one-off height tween on a row that changes state.
+ *
+ * Sections: 1 tokens  2 base  3 banners  4 queue header + ring  5 recording card  6 item row + swipe  7 buttons
+ *           8 run bar  9 sheet  10 toast  11 celebration  12 empty state  13 needs a look  14 history  15 login + footer
+ *           16 reduced motion
+ */
+
+/* 1 ---------------------------------------------------------------------------------------------------------- tokens */
+:root {
+  color-scheme: light dark;
+
+  /* surfaces + text (warm neutrals, never pure grey) */
+  --bg: #FAF6F0;
+  --surface: #FFFFFF;
+  --surface-2: #F3EEE6;
+  --ink: #1E1B18;
+  --ink-2: #5F5850;           /* 7.00:1 on surface, 6.51:1 on bg */
+  --line: #E7E0D6;
+  --accent: #4338CA;          /* links, focus ring: 7.90:1 on surface */
+  --focus: #4338CA;
+
+  /* actions: fill (big moments), tint + ink (buttons in rows) */
+  --accept: #15803D;  --accept-2: #0F766E;  --on-accept: #FFFFFF;      /* white on #15803D 5.02:1 */
+  --accept-tint: #E3F5E8;  --accept-ink: #14632F;                       /* 6.48:1 */
+  --edit: #2F5BD8;    --edit-tint: #E6EDFD;  --edit-ink: #1F45B5;       /* 6.95:1 */
+  --cancel: #D9472B;  --cancel-tint: #FDE9E4; --cancel-ink: #B42F17;    /* 5.34:1 */
+
+  /* item kinds: hues chosen away from green / blue / red so a kind never reads as an action */
+  --contact-tint: #DDF3F1;  --contact-ink: #0F6B66;    /* teal    5.48:1 */
+  --property-tint: #FCEBD5; --property-ink: #9A4A07;   /* amber   5.36:1 */
+  --note-tint: #EEE7FD;     --note-ink: #6D33D6;       /* violet  5.65:1 */
+  --reminder-tint: #FCE4EE; --reminder-ink: #B0185A;   /* magenta 5.59:1 */
+
+  --warn-tint: #FFF1D6; --warn-ink: #7A4A00;            /* 6.70:1 */
+  --info-tint: #E9ECFF; --info-ink: #3730A3;
+  --avatar-a: #C2410C; --avatar-b: #BE185D;   /* white text on either stop: 5.18:1 / 6.04:1 (avatar initials, Sign in) */
+
+  /* type */
+  --font-round: ui-rounded, "SF Pro Rounded", "Nunito", "Varela Round", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-body: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  /* space, radius, depth */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px;
+  --r-input: 12px; --r-btn: 14px; --r-card: 22px; --r-pill: 999px;
+  --shadow-card: 0 1px 2px rgba(60, 40, 20, .06), 0 10px 28px -14px rgba(60, 40, 20, .22);
+  --shadow-float: 0 2px 6px rgba(40, 25, 10, .10), 0 18px 40px -12px rgba(40, 25, 10, .35);
+
+  /* motion */
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);      /* small overshoot: settles, pops */
+  --ease-in: cubic-bezier(.5, 0, .75, 0);
+  --t-fast: 120ms; --t-base: 220ms; --t-slow: 380ms;
+
+  --runbar-h: 92px;   /* bar height without the safe area; main pads below by more than this */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141211;
+    --surface: #1E1B19;
+    --surface-2: #2A2623;
+    --ink: #F5F0EA;
+    --ink-2: #B3AAA0;        /* 7.48:1 on surface */
+    --line: #36312C;
+    --accent: #A5B4FC;
+    --focus: #A5B4FC;
+
+    --accept: #34D27A; --accept-2: #2BC5B4; --on-accept: #05210F;        /* 8.65:1 */
+    --accept-tint: #173322; --accept-ink: #6EE7A0;                       /* 8.87:1 */
+    --edit: #7C9CFF;  --edit-tint: #1C2647; --edit-ink: #9DB5FF;         /* 7.40:1 */
+    --cancel: #FF7A5C; --cancel-tint: #3A1C16; --cancel-ink: #FF9A85;    /* 7.52:1 */
+
+    --contact-tint: #123331;  --contact-ink: #5EE0D4;    /* 8.48:1 */
+    --property-tint: #3A2A12; --property-ink: #FBBF6A;   /* 8.40:1 */
+    --note-tint: #2A2145;     --note-ink: #C4A8FF;       /* 7.41:1 */
+    --reminder-tint: #3D1A2A; --reminder-ink: #FF8DBA;   /* 7.08:1 */
+
+    --warn-tint: #33270F; --warn-ink: #F4C46A;
+    --info-tint: #1F2243; --info-ink: #C7CEFF;
+    --shadow-card: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 12px 30px -16px rgba(0, 0, 0, .7);
+    --shadow-float: 0 18px 44px -10px rgba(0, 0, 0, .8);
+  }
+}
+
+/* 2 ------------------------------------------------------------------------------------------------------------ base */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { overflow-x: clip; }   /* a row flying off must not make the page scroll sideways (clip keeps sticky working) */
+/* Server text can hold one very long "word" (a URL in a note, a long error): let it break anywhere rather than widen the card.
+   overflow-wrap is inherited, so this covers every text node; grids below use minmax(0, 1fr) so a child can shrink too. */
+body { overflow-wrap: anywhere; }
+html.sheet-open, html.sheet-open body { overflow: hidden; overscroll-behavior: none; }   /* the page behind the sheet stays put */
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 400 16px/1.45 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+main {
+  max-width: 640px; margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + 18px) max(16px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 40px) max(16px, env(safe-area-inset-left));
+}
+p { margin: 0; }
+ul, ol { list-style: none; margin: 0; padding: 0; }
+h1, h2, h3 { margin: 0; font-family: var(--font-round); }
+h1 { font-size: clamp(26px, 7.6vw, 30px); line-height: 1.1; font-weight: 800; letter-spacing: -.02em; }
+.num, time, .tabnum { font-variant-numeric: tabular-nums; }
+svg.i { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 10px; }
+.vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+form { margin: 0; }
+button { font: inherit; color: inherit; cursor: pointer; }
+a { color: var(--accent); }
+
+/* 3 --------------------------------------------------------------------------------------------------------- banners */
+.banner {
+  display: flex; gap: 10px; align-items: flex-start;
+  border-radius: 16px; padding: 12px 14px; margin: 0 0 12px; font-size: 15px; line-height: 1.4; font-weight: 500;
+}
+.banner .i { margin-top: 1px; }
+.banner--sample { background: var(--warn-tint); color: var(--warn-ink); font-weight: 600; }
+/* Sample mode must never be missable (screenshots, screen shares): the banner stays pinned while the page scrolls. */
+main > .banner--sample {
+  position: sticky; top: calc(env(safe-area-inset-top) + 6px); z-index: 90;
+  padding: 8px 12px; font-size: 13px; line-height: 1.3; align-items: center;
+  box-shadow: 0 6px 16px -10px rgba(60, 40, 20, .45);
+}
+main > .banner--sample .i { width: 16px; height: 16px; margin-top: 0; }
+.banner--error  { background: var(--cancel-tint); color: var(--cancel-ink); }
+.banner--info   { background: var(--info-tint); color: var(--info-ink); }
+#banners:empty { display: none; }
+.banner.is-new { animation: drop-in var(--t-slow) var(--ease-spring) both; }
+
+/* 4 ---------------------------------------------------------------------------------------------- queue header + ring */
+.qhead { display: grid; grid-template-columns: 1fr auto; gap: 4px 14px; align-items: center; margin: 6px 0 18px; }
+.qhead .lede { color: var(--ink-2); font-size: 15px; margin-top: 6px; text-wrap: pretty; }
+.qhead-sum { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 12px; border-radius: var(--r-pill);
+  font: 700 13px/1.1 var(--font-round); font-variant-numeric: tabular-nums; background: var(--surface-2); color: var(--ink-2);
+}
+.chip .i { width: 16px; height: 16px; }
+.chip--ready { background: var(--accept-tint); color: var(--accept-ink); }
+.chip--left  { background: var(--surface-2); color: var(--ink-2); }
+
+.ring { position: relative; width: 68px; height: 68px; }
+.ring > svg { width: 68px; height: 68px; transform: rotate(-90deg); }
+.ring-track { fill: none; stroke: var(--line); stroke-width: 7; }
+.ring-fill {
+  fill: none; stroke: url(#ring-grad); stroke-width: 7; stroke-linecap: round;
+  stroke-dasharray: 100; transition: stroke-dashoffset 600ms var(--ease-out);
+}
+.ring-num {
+  position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+  font: 800 19px/1 var(--font-round); font-variant-numeric: tabular-nums; color: var(--ink);
+}
+.ring-num small { display: block; font-size: 11px; font-weight: 700; color: var(--ink-2); margin-top: 2px; }
+.ring-done { display: none; color: var(--accept); }
+/* SVG colours come from CSS, not var() inside presentation attributes (uneven across engines) */
+.ring stop:first-child, .empty-art stop:first-child { stop-color: var(--accept); }
+.ring stop:last-child, .empty-art stop:last-child { stop-color: var(--accept-2); }
+.empty-art .tray-box { fill: var(--surface); stroke: var(--line); }
+.empty-art .tray-lid { fill: var(--surface-2); }
+.empty-art .tray-tick { stroke: var(--on-accept); }
+.empty-art .s1 { fill: var(--property-ink); } .empty-art .s2 { fill: var(--reminder-ink); } .empty-art .s3 { fill: var(--note-ink); }
+.ring[data-done] .ring-done { display: grid; place-items: center; position: absolute; inset: 0; }
+.ring[data-done] .ring-num { display: none; }
+.ring[data-done] .ring-done .i { width: 30px; height: 30px; stroke-width: 3; }
+.ring.is-bump { animation: bump 420ms var(--ease-spring); }
+
+/* 5 ----------------------------------------------------------------------------------------------- recording card */
+.cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.rec, .lead, .item, .item-fg, .attn, .history { min-width: 0; }
+.rec {
+  position: relative; background: var(--surface); border-radius: var(--r-card); box-shadow: var(--shadow-card);
+  padding: 16px 16px 14px; border: 1.5px solid transparent;
+  transition: border-color var(--t-slow) var(--ease-out);
+}
+.rec[data-state="ready"] { border-color: color-mix(in srgb, var(--accept) 45%, transparent); }
+.rec[data-state="queued"] { background: color-mix(in srgb, var(--surface) 60%, var(--bg)); box-shadow: none; border: 1.5px dashed var(--line); }
+.rec.is-enter { animation: card-in var(--t-slow) var(--ease-spring) both; }
+.rec-head { display: flex; align-items: center; gap: 12px; }
+.avatar {
+  width: 44px; height: 44px; flex: none; border-radius: 50%; display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--avatar-a), var(--avatar-b)); color: #fff;
+  font: 800 16px/1 var(--font-round); letter-spacing: .02em;
+}
+.rec-who { flex: 1; min-width: 0; }
+.rec-name { font-size: 20px; line-height: 1.2; font-weight: 750; overflow-wrap: anywhere; }
+.rec-when { color: var(--ink-2); font-size: 14px; font-weight: 500; margin-top: 2px; }
+.rec-when .i { width: 14px; height: 14px; vertical-align: -2px; margin-right: 4px; stroke-width: 2.4; }
+.rec-status { flex: none; }
+.rec-flag {
+  display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; padding: 10px 12px; border-radius: 12px;
+  background: var(--warn-tint); color: var(--warn-ink); font-size: 15px; font-weight: 600; line-height: 1.35;
+}
+.rec-flag .i { width: 18px; height: 18px; margin-top: 1px; }
+.rec-queued {
+  display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--accept-ink); font: 700 15px/1.3 var(--font-round);
+}
+.rec-queued .i { animation: plane 1.8s var(--ease-out) infinite; }
+.namefix { margin-top: 4px; }
+.namefix > summary { display: inline-flex; color: var(--ink-2); font-size: 14px; margin-left: -6px; }
+.rec-flag + .namefix > summary { color: var(--accent); font-size: 15px; }
+.namefix-state { margin-top: 8px; justify-content: flex-start; }
+.state-pill { white-space: normal; }
+
+.items { margin-top: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.look { margin-top: 14px; padding: 12px 14px; border-radius: 14px; background: var(--warn-tint); color: var(--warn-ink); font-size: 15px; }
+.look-title { display: flex; align-items: center; gap: 6px; font: 800 12px/1.2 var(--font-round); letter-spacing: .08em; text-transform: uppercase; margin-bottom: 4px; }
+.look-title .i { width: 16px; height: 16px; }
+.look li + li { margin-top: 4px; }
+.rec-foot { margin-top: 14px; }
+.rec-done {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; border-radius: var(--r-btn);
+  background: var(--accept-tint); color: var(--accept-ink); font: 750 16px/1 var(--font-round);
+}
+.rec-done .i { stroke-width: 3; }
+.rec-done.is-new .i path { stroke-dasharray: 24; animation: draw 420ms var(--ease-out) both 80ms; }
+.rec-empty { margin-top: 10px; color: var(--ink-2); }
+
+/* 6 ---------------------------------------------------------------------------------------------- item row + swipe */
+.item { position: relative; border-radius: 18px; isolation: isolate; }
+.item-fg {
+  position: relative; z-index: 1; background: var(--surface); border: 1px solid var(--line); border-radius: 18px;
+  padding: 12px 12px 12px 20px;
+  will-change: transform;
+  transition: transform var(--t-slow) var(--ease-spring), opacity var(--t-base) var(--ease-out), box-shadow var(--t-base);
+}
+.item[data-swipe] .item-fg { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.item.is-dragging .item-fg { transition: none; box-shadow: var(--shadow-float); cursor: grabbing; }
+.item.is-flying .item-fg { pointer-events: none; transition: transform 260ms var(--ease-in), opacity 260ms var(--ease-in); opacity: 0; }
+
+/* What sits behind the row while it moves: green + check on the left (swipe right), coral + x on the right (swipe left). */
+.item-bg {
+  position: absolute; inset: 0; z-index: 0; border-radius: 18px; overflow: hidden; display: none;
+  font: 800 16px/1 var(--font-round); color: #fff;
+}
+.item.is-dragging .item-bg, .item.is-flying .item-bg, .item.is-settling .item-bg { display: block; }
+.item-bg > span {
+  position: absolute; inset: 0; display: flex; align-items: center; gap: 8px; padding: 0 22px; opacity: 0;
+  transition: opacity var(--t-fast);
+}
+.item-bg-accept { background: linear-gradient(90deg, var(--accept), var(--accept-2)); color: var(--on-accept); justify-content: flex-start; }
+.item-bg-cancel { background: linear-gradient(270deg, #C2381D, #B4321A); color: #fff; justify-content: flex-end; }   /* white on #C2381D 5.42:1, on #B4321A 6.2:1 */
+@media (prefers-color-scheme: dark) { .item-bg-cancel { background: linear-gradient(270deg, var(--cancel), #F59072); color: #2A0E07; } }
+.item[data-dir="accept"] .item-bg-accept, .item[data-dir="cancel"] .item-bg-cancel { opacity: 1; }
+.item-bg .i { width: 26px; height: 26px; stroke-width: 3; transform: scale(calc(.55 + var(--p, 0) * .45)); transition: transform var(--t-fast) var(--ease-spring); }
+.item.is-armed .item-bg .i { transform: scale(1.18); }
+.item-bg-label { opacity: calc(var(--p, 0) * 1.4); }
+
+.item-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.kind {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px 0 7px; border-radius: var(--r-pill);
+  font: 800 12px/1 var(--font-round); letter-spacing: .06em; text-transform: uppercase;
+}
+.kind .i { width: 15px; height: 15px; stroke-width: 2.4; }
+.kind--contact  { background: var(--contact-tint);  color: var(--contact-ink); }
+.kind--property { background: var(--property-tint); color: var(--property-ink); }
+.kind--note     { background: var(--note-tint);     color: var(--note-ink); }
+.kind--reminder { background: var(--reminder-tint); color: var(--reminder-ink); }
+/* the kind's colour also runs down the row's left edge, so a scan of the column groups by kind */
+.item-fg::before {
+  content: ""; position: absolute; left: 6px; top: 12px; bottom: 12px; width: 4px; border-radius: 4px;
+  background: var(--k, var(--line));
+}
+.item--contact  { --k: var(--contact-ink); }
+.item--property { --k: var(--property-ink); }
+.item--note     { --k: var(--note-ink); }
+.item--reminder { --k: var(--reminder-ink); }
+.item-meta { color: var(--ink-2); font: 600 14px/1.3 var(--font-body); font-variant-numeric: tabular-nums; }
+.item-tag { font: 700 13px/1 var(--font-round); color: var(--property-ink); }
+.item-text { margin-top: 8px; font-size: 17px; line-height: 1.35; font-weight: 550; overflow-wrap: anywhere; }
+.item-text .kv { display: block; }
+.item-text .k { display: inline-block; min-width: 60px; color: var(--ink-2); font-weight: 600; font-size: 14px; }
+.item-sub { margin-top: 3px; color: var(--ink-2); font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.item-quote { margin-top: 6px; color: var(--ink-2); font-size: 15px; font-style: italic; overflow-wrap: anywhere; }
+.item-flag {
+  display: flex; gap: 6px; align-items: flex-start; margin-top: 8px; color: var(--warn-ink); background: var(--warn-tint);
+  padding: 8px 10px; border-radius: 10px; font-size: 15px; font-weight: 650;
+}
+.item-flag .i { width: 18px; height: 18px; margin-top: 1px; }
+.item-stale { margin-top: 8px; color: var(--ink-2); font-size: 14px; font-weight: 600; display: flex; gap: 6px; align-items: center; }
+.item-stale .i { width: 16px; height: 16px; }
+
+.item-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.item-actions .btn { font-size: 15px; padding: 0 8px; gap: 5px; }
+/* recheck rows: "That's fine" is the answer being asked for, so it gets the whole first line */
+.item-flag ~ .item-actions > .act--accept { flex-basis: 100%; }
+.item-actions > .act { flex: 1 1 0; min-width: 0; display: flex; }
+.item-actions > .act--accept { order: 1; }
+.item-actions > .act--edit   { order: 2; }
+.item-actions > .act--cancel { order: 3; }
+.item-actions > .act > .btn, .item-actions > .act > summary { width: 100%; }
+/* No-JS edit: the <details> drops to its own full-width line under Accept / Cancel and expands inline. */
+.item-actions > .act--edit[open] { order: 4; flex-basis: 100%; flex-direction: column; }
+
+/* marked rows: compact, with what it means + Undo */
+.item.is-marked .item-fg { padding-top: 10px; padding-bottom: 6px; }
+.item[data-mark="delete"] .item-fg { background: color-mix(in srgb, var(--surface) 70%, var(--bg)); }
+.item[data-mark="delete"] .item-text { text-decoration: line-through; text-decoration-thickness: 2px; color: var(--ink-2); font-weight: 500; }
+.item[data-mark="delete"] .item-fg::before { background: var(--line); }
+.item-state { display: flex; align-items: center; justify-content: space-between; row-gap: 0; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.state-pill {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 12px 4px 8px; border-radius: var(--r-pill);
+  font: 750 14px/1.1 var(--font-round);
+}
+.state-pill .i { width: 18px; height: 18px; stroke-width: 3; }
+.item-state--accept .state-pill { background: var(--accept-tint); color: var(--accept-ink); }
+.item-state--change .state-pill { background: var(--edit-tint); color: var(--edit-ink); }
+.item-state--delete .state-pill { background: var(--cancel-tint); color: var(--cancel-ink); }
+.item-state--name   .state-pill { background: var(--edit-tint); color: var(--edit-ink); }
+.item.is-new .state-pill { animation: pop 380ms var(--ease-spring) both; }
+.item.is-new .state-pill .i path { stroke-dasharray: 26; animation: draw 360ms var(--ease-out) both 90ms; }
+.item.is-new .item-fg { animation: settle-in 320ms var(--ease-out) both; }
+
+/* 7 ---------------------------------------------------------------------------------------------------------- buttons */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 46px; padding: 0 12px; border: 0; border-radius: var(--r-btn);
+  font: 750 16px/1 var(--font-round); letter-spacing: .005em; white-space: nowrap;
+  transition: transform var(--t-fast) var(--ease-out), background-color var(--t-base), box-shadow var(--t-base);
+  touch-action: manipulation;
+}
+.btn:active { transform: scale(.95); }
+.btn .i { width: 19px; height: 19px; stroke-width: 2.6; }
+summary.btn { list-style: none; cursor: pointer; user-select: none; }
+summary.btn::-webkit-details-marker { display: none; }
+.btn--accept { background: var(--accept-tint); color: var(--accept-ink); }
+.btn--edit   { background: var(--edit-tint);   color: var(--edit-ink); }
+.btn--cancel { background: var(--cancel-tint); color: var(--cancel-ink); }
+@media (hover: hover) {
+  .btn--accept:hover { background: color-mix(in srgb, var(--accept-tint) 82%, var(--accept)); }
+  .btn--edit:hover   { background: color-mix(in srgb, var(--edit-tint) 85%, var(--edit)); }
+  .btn--cancel:hover { background: color-mix(in srgb, var(--cancel-tint) 85%, var(--cancel)); }
+}
+.btn--primary {
+  width: 100%; min-height: 52px; background: var(--edit); color: #fff; font-size: 17px;
+}
+@media (prefers-color-scheme: dark) { .btn--primary { color: #0B1430; } }
+.btn--all {
+  width: 100%; min-height: 52px; font-size: 17px; color: var(--on-accept);
+  background: linear-gradient(135deg, var(--accept), var(--accept-2));
+  box-shadow: 0 8px 18px -10px color-mix(in srgb, var(--accept) 80%, transparent);
+}
+.btn--quiet { background: var(--surface-2); color: var(--ink); }
+.btn-link {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 6px; border: 0; background: none;
+  color: var(--accent); font: 700 15px/1 var(--font-round); text-decoration: none; cursor: pointer; list-style: none;
+}
+.btn-link::-webkit-details-marker { display: none; }
+.btn-link .i { width: 17px; height: 17px; }
+details[open] > summary.btn--edit { background: var(--edit); color: #fff; }
+@media (prefers-color-scheme: dark) { details[open] > summary.btn--edit { color: #0B1430; } }
+
+/* edit form: inline (no JS) and inside the sheet (JS) */
+.editform { display: grid; gap: 14px; padding: 14px 2px 4px; }
+.field { display: grid; gap: 6px; font: 700 14px/1.2 var(--font-round); color: var(--ink-2); }
+input, textarea {
+  font: 400 16px/1.4 var(--font-body);          /* 16px: iOS does not zoom */
+  width: 100%; min-height: 48px; padding: 11px 14px; border-radius: var(--r-input);
+  border: 1.5px solid var(--line); background: var(--surface); color: var(--ink);
+  transition: border-color var(--t-fast), box-shadow var(--t-fast);
+}
+input:focus, textarea:focus { outline: none; border-color: var(--edit); box-shadow: 0 0 0 4px color-mix(in srgb, var(--edit) 22%, transparent); }
+textarea { min-height: 104px; resize: vertical; }
+
+/* 8 ---------------------------------------------------------------------------------------------------------- run bar */
+/* Sticky inside #queue: always visible while the queue is on screen, scrolls away once you reach "Sent to Lofty". */
+.runbar {
+  position: sticky; bottom: 0; z-index: 20;
+  margin: 18px -8px 0; padding: 10px 8px calc(env(safe-area-inset-bottom) + 12px);
+  background: linear-gradient(to top, var(--bg) 62%, color-mix(in srgb, var(--bg) 0%, transparent));
+}
+.run {
+  position: relative; isolation: isolate; width: 100%; min-height: 62px; border: 0; border-radius: 20px;
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px 10px 18px; text-align: left;
+  font-family: var(--font-round); color: var(--on-accept);
+  background: linear-gradient(120deg, var(--accept), var(--accept-2));
+  box-shadow: var(--shadow-float);
+  transition: transform var(--t-fast) var(--ease-out), box-shadow var(--t-base), filter var(--t-base);
+}
+.run:active { transform: scale(.97); }
+.run-icon { position: relative; width: 40px; height: 40px; flex: none; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, .2); }
+.run-icon .i { width: 22px; height: 22px; stroke-width: 2.4; }
+.run-text { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.run-label { font-size: 18px; line-height: 1.1; font-weight: 800; }
+.run-sub { font: 650 13px/1.2 var(--font-body); font-variant-numeric: tabular-nums; }
+.run-label { white-space: nowrap; font-size: clamp(16px, 4.6vw, 18px); }
+/* how many recordings will go: a badge on the icon, like an app-icon badge */
+.run-count {
+  position: absolute; top: -6px; right: -8px; min-width: 24px; height: 24px; padding: 0 6px; border-radius: var(--r-pill);
+  display: grid; place-items: center; background: #fff; color: #11613A; box-shadow: 0 2px 6px rgba(0, 0, 0, .18);
+  font: 850 14px/1 var(--font-round); font-variant-numeric: tabular-nums;
+}
+@media (prefers-color-scheme: dark) { .run-count { background: #05210F; color: var(--accept); } .run-icon { background: rgba(0, 0, 0, .14); } }
+
+/* nothing ready: looks off, says why, still a real button (a press explains instead of failing silently) */
+.runbar[data-state="none"] .run, .runbar[data-state="queued"] .run {
+  background: var(--surface); color: var(--ink-2); box-shadow: var(--shadow-card); border: 1.5px dashed var(--line);
+}
+.runbar[data-state="none"] .run-icon, .runbar[data-state="queued"] .run-icon { background: var(--surface-2); }
+.runbar[data-state="none"] .run-label, .runbar[data-state="queued"] .run-label { color: var(--ink); }
+.runbar[data-state="queued"] .run-icon .i { animation: plane 1.8s var(--ease-out) infinite; color: var(--accept-ink); }
+
+/* all ready: a slow light sweep + a soft breathing glow. Both are opacity/transform on pseudo-elements. */
+.run-clip { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+.runbar[data-state="all"] .run-clip::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: -40%; width: 40%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .38), transparent);
+  transform: translateX(0) skewX(-18deg); animation: sheen 2.8s var(--ease-out) infinite 600ms;
+}
+.runbar[data-state="all"] .run::before {
+  content: ""; position: absolute; inset: -2px; border-radius: inherit; z-index: -1;
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accept) 55%, transparent); animation: breathe 2.4s ease-in-out infinite;
+}
+.runbar.is-unlocked .run { animation: unlock 520ms var(--ease-spring); }
+.runbar.is-shake .run { animation: shake 360ms var(--ease-out); }
+
+/* JS-only transient states */
+.runbar[data-state="sending"] .run { filter: saturate(.9); }
+.runbar[data-state="sending"] .run-icon .i { display: none; }
+.runbar[data-state="sending"] .run-count { display: none; }
+.runbar[data-state="sending"] .run-icon::after {
+  content: ""; width: 20px; height: 20px; border-radius: 50%; border: 3px solid currentColor; border-right-color: transparent;
+  animation: spin 700ms linear infinite;
+}
+.runbar[data-state="sent"] .run-icon .i path { stroke-dasharray: 26; animation: draw 420ms var(--ease-out) both; }
+
+/* 9 ------------------------------------------------------------------------------------------------------------ sheet */
+dialog.sheet {
+  position: fixed; inset: auto 0 0 0; margin: 0 auto; width: 100%; max-width: 640px; max-height: 88dvh;
+  padding: 0; border: 0; border-radius: 26px 26px 0 0; background: var(--surface); color: var(--ink);
+  box-shadow: var(--shadow-float); overflow: auto; overscroll-behavior: contain;
+}
+dialog.sheet::backdrop { background: rgba(20, 12, 6, .42); }
+dialog.sheet[open] { animation: sheet-up 340ms var(--ease-spring) both; }
+dialog.sheet[open]::backdrop { animation: fade-in 220ms var(--ease-out) both; }
+dialog.sheet.is-closing { animation: sheet-down 220ms var(--ease-in) both; }
+dialog.sheet.is-closing::backdrop { animation: fade-out 220ms var(--ease-in) both; }
+.sheet-inner { padding: 8px 18px calc(env(safe-area-inset-bottom) + 18px); }
+.sheet-grab { width: 40px; height: 5px; border-radius: 3px; background: var(--line); margin: 6px auto 4px; }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sheet-title { font: 800 21px/1.2 var(--font-round); display: flex; align-items: center; gap: 8px; }
+.sheet .editform { padding-top: 8px; }
+@media (min-width: 700px) { dialog.sheet { inset: 0; margin: auto; border-radius: 26px; max-height: 80vh; } }
+
+/* 10 ----------------------------------------------------------------------------------------------------------- toast */
+.toasts {
+  position: fixed; left: 0; right: 0; z-index: 60; display: grid; justify-items: center; pointer-events: none;
+  bottom: calc(env(safe-area-inset-bottom) + var(--toast-offset, 16px)); padding: 0 16px;
+}
+.toast {
+  pointer-events: auto; position: relative; overflow: hidden; display: flex; align-items: center; gap: 10px;
+  width: min(100%, 440px); min-height: 56px; padding: 6px 6px 6px 14px; border-radius: 18px;
+  background: #2A2420; color: #FFF8F1; box-shadow: var(--shadow-float);
+  font: 650 15px/1.3 var(--font-body);
+  animation: toast-in 340ms var(--ease-spring) both;
+}
+@media (prefers-color-scheme: dark) { .toast { background: #F3ECE4; color: #1E1B18; } }
+.toast.is-leaving { animation: toast-out 200ms var(--ease-in) both; }
+.toast-icon { width: 30px; height: 30px; flex: none; border-radius: 50%; display: grid; place-items: center; }
+.toast-icon .i { width: 18px; height: 18px; stroke-width: 3; }
+.toast--accept .toast-icon { background: #34D27A; color: #05210F; }
+.toast--cancel .toast-icon { background: #FF8A6B; color: #2A0E07; }
+.toast--edit   .toast-icon { background: #8FA8FF; color: #0B1430; }
+.toast--info   .toast-icon { background: #F4C46A; color: #2A1B00; }
+.toast-msg { flex: 1; min-width: 0; }
+.toast-undo {
+  flex: none; min-height: 44px; min-width: 72px; padding: 0 14px; border: 0; border-radius: 13px;
+  background: rgba(255, 255, 255, .14); color: inherit; font: 800 15px/1 var(--font-round);
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+@media (prefers-color-scheme: dark) { .toast-undo { background: rgba(0, 0, 0, .08); } }
+.toast-undo .i { width: 17px; height: 17px; }
+.toast-timer { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: currentColor; opacity: .35; transform-origin: left; animation: timer linear both; }
+
+/* 11 ----------------------------------------------------------------------------------------------------- celebration */
+.celebrate {
+  position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 24px;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  animation: fade-in 200ms var(--ease-out) both;
+}
+.celebrate.is-leaving { animation: fade-out 260ms var(--ease-in) both; }
+.celebrate canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.celebrate-card { position: relative; text-align: center; max-width: 340px; display: grid; justify-items: center; gap: 10px; }
+.celebrate-badge {
+  width: 112px; height: 112px; border-radius: 50%; display: grid; place-items: center; color: var(--on-accept);
+  background: linear-gradient(135deg, var(--accept), var(--accept-2));
+  box-shadow: 0 18px 40px -12px color-mix(in srgb, var(--accept) 70%, transparent);
+  animation: badge-pop 560ms var(--ease-spring) both 60ms;
+}
+.celebrate-badge .i { width: 58px; height: 58px; stroke-width: 3.2; }
+.celebrate-badge .i path { stroke-dasharray: 26; animation: draw 480ms var(--ease-out) both 320ms; }
+.celebrate-title { font: 850 26px/1.15 var(--font-round); letter-spacing: -.01em; margin-top: 8px; animation: rise 420ms var(--ease-out) both 300ms; }
+.celebrate-sub { color: var(--ink-2); font-size: 16px; animation: rise 420ms var(--ease-out) both 380ms; }
+.celebrate .btn { margin-top: 10px; min-width: 160px; animation: rise 420ms var(--ease-out) both 460ms; }
+
+/* 12 ----------------------------------------------------------------------------------------------------- empty state */
+.empty-hero { text-align: center; padding: 26px 12px 18px; display: grid; justify-items: center; gap: 8px; }
+.empty-art { width: 168px; height: 132px; }
+.empty-art .spark { transform-box: fill-box; transform-origin: center; animation: twinkle 2.6s ease-in-out infinite; }
+.empty-art .spark:nth-of-type(2) { animation-delay: .7s; }
+.empty-art .spark:nth-of-type(3) { animation-delay: 1.4s; }
+.empty-art .tray { animation: float 4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+.empty-title { font: 850 26px/1.15 var(--font-round); }
+.empty-sub { color: var(--ink-2); font-size: 16px; max-width: 30ch; }
+
+/* 13 -------------------------------------------------------------------------------------------------- needs a look */
+.attn { margin-top: 28px; }
+.attn .rec { border: 1.5px solid color-mix(in srgb, var(--cancel) 35%, transparent); }
+.attn-title { display: flex; align-items: center; gap: 8px; font: 800 20px/1.2 var(--font-round); }
+.attn-title .i { color: var(--cancel-ink); }
+.attn-item { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.attn-item:first-of-type { border-top: 0; padding-top: 0; }
+.attn-when { color: var(--ink-2); font: 600 14px/1.3 var(--font-body); font-variant-numeric: tabular-nums; }
+.attn-msg { color: var(--cancel-ink); font-weight: 650; margin-top: 2px; }
+
+/* 14 --------------------------------------------------------------------------------------------------------- history */
+.history { margin-top: 40px; padding-top: 22px; border-top: 1.5px solid var(--line); }
+.sec { font-size: 24px; line-height: 1.15; font-weight: 850; letter-spacing: -.01em; display: flex; align-items: center; gap: 10px; }
+.sec .i { width: 24px; height: 24px; color: var(--accept); }
+.sec-lede { color: var(--ink-2); font-size: 15px; margin-top: 4px; }
+.days { display: flex; justify-content: space-between; gap: 8px; margin: 14px 0 4px; }
+.daylink {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 14px; border-radius: var(--r-pill);
+  background: var(--surface); box-shadow: var(--shadow-card); color: var(--ink); text-decoration: none;
+  font: 750 15px/1 var(--font-round); font-variant-numeric: tabular-nums;
+}
+.daylink .i { width: 18px; height: 18px; color: var(--accent); }
+.datef { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; margin: 10px 0 18px; }
+.datef .btn { min-width: 84px; }
+.day { font: 850 20px/1.2 var(--font-round); margin-top: 6px; }
+.day-sum { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 14px; }
+.lead { background: var(--surface); border-radius: var(--r-card); box-shadow: var(--shadow-card); padding: 16px; margin-bottom: 16px; }
+.timeline { margin-top: 14px; position: relative; }
+.timeline::before { content: ""; position: absolute; left: 7px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--line); }
+.tl { position: relative; padding-left: 28px; }
+.tl + .tl { margin-top: 16px; }
+.tl::before {
+  content: ""; position: absolute; left: 1px; top: 4px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--surface); border: 3px solid var(--accept);
+}
+.tl-time { font: 800 15px/1.3 var(--font-round); font-variant-numeric: tabular-nums; }
+.tl-items { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.hitem { padding: 10px 12px; border-radius: 14px; background: var(--surface-2); }
+.hitem .item-text { margin-top: 6px; font-size: 16px; }
+.hitem-flag { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--cancel-ink); font-weight: 700; font-size: 14px; }
+.hitem-flag .i { width: 16px; height: 16px; }
+.hist-empty { padding: 18px 4px; color: var(--ink-2); font-size: 17px; }
+
+/* 15 ------------------------------------------------------------------------------------------------ login + footer */
+.who {
+  margin-top: 36px; padding-top: 14px; border-top: 1px solid var(--line);
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; color: var(--ink-2); font-size: 14px;
+}
+.who span { overflow-wrap: anywhere; }
+.login { min-height: 100dvh; display: grid; align-content: center; }
+.login-card { background: var(--surface); border-radius: 28px; box-shadow: var(--shadow-card); padding: 26px 20px 22px; }
+.logo {
+  width: 64px; height: 64px; border-radius: 20px; display: grid; place-items: center; margin-bottom: 14px; color: #fff;
+  background: linear-gradient(135deg, var(--avatar-a), var(--avatar-b));
+  box-shadow: 0 12px 26px -12px var(--avatar-b);
+}
+.logo .i { width: 34px; height: 34px; stroke-width: 2.4; }
+.login .lede { color: var(--ink-2); margin: 8px 0 18px; font-size: 16px; }
+.login .editform { padding: 0; }
+.login .btn--primary { background: linear-gradient(135deg, var(--avatar-a), var(--avatar-b)); color: #fff; margin-top: 4px; }
+
+/* keyframes --------------------------------------------------------------------------------------------------------- */
+@keyframes draw { from { stroke-dashoffset: 26; } to { stroke-dashoffset: 0; } }
+@keyframes pop { 0% { transform: scale(.6); opacity: 0; } 60% { transform: scale(1.08); opacity: 1; } 100% { transform: scale(1); } }
+@keyframes bump { 0%, 100% { transform: scale(1); } 40% { transform: scale(1.12); } }
+@keyframes settle-in { from { transform: translateY(6px) scale(.98); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes card-in { from { transform: translateY(14px) scale(.98); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes drop-in { from { transform: translateY(-10px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes rise { from { transform: translateY(10px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fade-out { to { opacity: 0; } }
+@keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes sheet-down { to { transform: translateY(100%); } }
+@keyframes toast-in { from { transform: translateY(24px) scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes toast-out { to { transform: translateY(16px) scale(.97); opacity: 0; } }
+@keyframes timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes sheen { 0% { transform: translateX(0) skewX(-18deg); } 55%, 100% { transform: translateX(380%) skewX(-18deg); } }
+@keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accept) 45%, transparent); } 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--accept) 0%, transparent); } }
+@keyframes unlock { 0% { transform: scale(.94); } 55% { transform: scale(1.04); } 100% { transform: scale(1); } }
+@keyframes shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-7px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(2px); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes plane { 0% { transform: translate(0, 0); } 50% { transform: translate(3px, -3px); } 100% { transform: translate(0, 0); } }
+@keyframes badge-pop { 0% { transform: scale(.3) rotate(-12deg); opacity: 0; } 70% { transform: scale(1.08) rotate(2deg); opacity: 1; } 100% { transform: none; } }
+@keyframes twinkle { 0%, 100% { transform: scale(.7); opacity: .5; } 50% { transform: scale(1.15); opacity: 1; } }
+@keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+
+/* 16 ---------------------------------------------------------------------------------------------- reduced motion */
+/* No travel, no bounce, no loops: state changes become quick fades. app.js reads the same query and skips fly-offs + confetti. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important; scroll-behavior: auto !important; }
+  .item-fg, .run, .btn { transition: opacity 150ms linear !important; }
+  .btn:active, .run:active { transform: none; }
+  .item.is-new .item-fg, .item.is-new .state-pill, .rec.is-enter, .toast, .banner.is-new { animation: fade-in 150ms linear both !important; }
+  .ring-fill { transition: none; }
+  .runbar[data-state="all"] .run-clip::after, .runbar[data-state="all"] .run::before { display: none; }
+  dialog.sheet[open], dialog.sheet.is-closing { animation-name: fade-in !important; animation-duration: 150ms !important; }
+}

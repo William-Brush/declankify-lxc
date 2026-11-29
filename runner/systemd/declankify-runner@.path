@@ -1,0 +1,11 @@
+# Starts the runner the moment a new memo folder appears. Intake writes a memo into a staging folder and
+# renames it into place when it is complete, so this fires on whole memos only.
+[Unit]
+Description=Start the DeClankify runner when a memo lands (%i)
+
+[Path]
+PathChanged=/srv/declankify/buckets/%i/memos
+Unit=declankify-runner@%i.service
+
+[Install]
+WantedBy=multi-user.target

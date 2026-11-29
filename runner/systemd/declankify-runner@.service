@@ -1,0 +1,14 @@
+# One run of the memo runner for client %i. Started by the .path unit (a memo landed) or the .timer (sweep).
+# Install: see runner/README.md. Needs Docker, because the runner starts the agent container.
+[Unit]
+Description=DeClankify memo runner for %i
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/declankify
+ExecStart=/usr/bin/python3 -I /opt/declankify/runner/run_memos.py --client %i
+TimeoutStartSec=2h
+Nice=10

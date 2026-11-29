@@ -1,0 +1,11 @@
+{
+  "timezone": "America/Los_Angeles",
+  "default_reminder_time": "09:00",
+  "model": "local-vllm/Qwen3.8-27B-INT8",
+  "extract_thinking": "medium",
+  "apply_thinking": "medium",
+  "apply_mode": "hold",
+  "allowed_lead_ids": [],
+  "agent_command": "/opt/declankify/agent-batch.sh",
+  "agent_timeout_s": 900
+}

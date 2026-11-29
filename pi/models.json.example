@@ -1,0 +1,10 @@
+{
+  "providers": {
+    "local-vllm": {
+      "baseUrl": "http://192.168.1.154:9000/v1",
+      "api": "openai-completions",
+      "apiKey": "REPLACE-WITH-A-KEY-ISSUED-FOR-THIS-AGENT",
+      "models": [{ "id": "REPLACE-WITH-THE-SERVED-MODEL-NAME" }]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+# !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+# TESTING ONLY. NOT FOR PRODUCTION. DO NOT LEAVE THIS RUNNING.
+#
+# Publishes intake as plain HTTP on the LXC's LAN address so you can test uploads before
+# Tailscale Funnel exists. Tokens travel UNENCRYPTED on the LAN while this is up, and intake
+# also gains egress (the extra network is not internal). Use a throwaway test token if you can.
+#
+#   LAN_IP=192.168.1.<CTID> docker compose -f compose.yml -f compose.lan-test.yml up -d
+#   ...test...
+#   docker compose -f compose.yml up -d --remove-orphans     # back to internal-only
+#
+# Why an override: a container attached only to an `internal: true` network cannot publish
+# ports, so intake joins a second, normal bridge network here.
+# !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+services:
+  intake:
+    networks: [internal, lan-test]
+    ports:
+      - "${LAN_IP:?set LAN_IP to this LXC's LAN address, e.g. 192.168.1.110}:${LAN_TEST_PORT:-8000}:8000"
+
+networks:
+  lan-test: {}

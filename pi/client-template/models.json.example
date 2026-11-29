@@ -1,0 +1,21 @@
+{
+  "providers": {
+    "local-vllm": {
+      "baseUrl": "http://192.168.1.154:8000/v1",
+      "api": "openai-completions",
+      "apiKey": "REPLACE-WITH-THE-KEY-ISSUED-FOR-THIS-AGENT",
+      "compat": { "supportsReasoningEffort": true, "thinkingFormat": "openai", "supportsDeveloperRole": false },
+      "models": [
+        {
+          "id": "Qwen3.8-27B-INT8",
+          "name": "Qwen3.8 27B (local vLLM)",
+          "reasoning": true,
+          "thinkingLevelMap": { "minimal": "low", "low": "low", "medium": "medium", "high": null, "xhigh": "xhigh" },
+          "input": ["text"],
+          "contextWindow": 262144,
+          "maxTokens": 8192
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,132 @@
+// node --test pi/client-template/tests/lofty-guard.test.mjs   (Node 22+, no dependencies)
+import test from "node:test";
+import assert from "node:assert/strict";
+import { decide, leadIdsIn, consider, loadConfig } from "../extensions/lofty-guard.js";
+import { writeFileSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const cfg = () => ({
+  allowedLeadIds: ["100001"],
+  allowedWrites: { manage_leads: ["update", "update_property", "add_note"], manage_tasks: ["create"] },
+  allowedFields: {
+    "manage_leads.update": ["firstName", "lastName", "phones", "emails"],
+    "manage_leads.update_property": ["streetAddress", "mailAddress", "price", "bedrooms", "bathrooms", "squareFeet", "propertyType", "note"],
+    "manage_leads.add_note": ["content", "isPin"],
+    "manage_tasks.create": ["type", "content", "leadId", "endAt", "assignedRole"],
+  },
+  readTools: ["search_leads", "search_lead_activities", "search_tasks"],
+  maxWritesPerRun: 3,
+});
+const run = (tool, input, c = cfg(), s = { writes: 0 }) => decide(`mcp__lofty__${tool}`, input, c, s);
+
+test("no config blocks everything", () => assert.match(decide("mcp__lofty__search_leads", {}, null, { writes: 0 }), /no valid/));
+test("non-lofty tools are blocked", () => assert.match(decide("bash", { command: "ls" }, cfg(), { writes: 0 }), /not allowed/));
+test("search tools pass", () => assert.equal(run("search_leads", { filters: { key: "anyone" } }), null));
+test("unlisted search tool is blocked", () => assert.match(run("search_team_config", {}), /not an allowed tool/));
+test("note on the test lead passes", () => assert.equal(run("manage_leads", { action: "add_note", lead_id: "100001", fields: { content: "x", isPin: false } }), null));
+test("note on another lead is blocked", () => assert.match(run("manage_leads", { action: "add_note", lead_id: "100002", fields: {} }), /not on the allowed list/));
+test("numeric id equal to allowed id passes", () => assert.equal(run("manage_leads", { action: "update", ids: [100001], fields: {} }), null));
+test("mixed ids block if any is foreign", () => assert.match(run("manage_leads", { action: "update", ids: ["100001", "100002"] }), /100002/));
+test("task create uses fields.leadId", () => assert.equal(run("manage_tasks", { action: "create", fields: { leadId: 100001, type: "Other" } }), null));
+test("task create for another lead is blocked", () => assert.match(run("manage_tasks", { action: "create", fields: { leadId: 100002 } }), /not on the allowed list/));
+test("create lead is blocked", () => assert.match(run("manage_leads", { action: "create", fields: { firstName: "A" } }), /not an allowed action/));
+test("trash is blocked", () => assert.match(run("manage_leads", { action: "trash", ids: ["100001"], fields: { reason: "x" } }), /not an allowed action/));
+test("task delete is blocked", () => assert.match(run("manage_tasks", { action: "delete", ids: ["1-task"] }), /not an allowed action/));
+test("send_message is blocked", () => assert.match(run("send_message", { lead_id: "100001", channel: "sms", body: "hi" }), /not an allowed tool/));
+test("confirm_token is refused", () => assert.match(run("manage_leads", { action: "add_note", lead_id: "100001", confirm_token: "abc" }), /confirm_token/));
+test("write with no lead id is blocked", () => assert.match(run("manage_leads", { action: "update", fields: { firstName: "A" } }), /names no lead id/));
+test("unsafe big number id is blocked", () => assert.match(run("manage_leads", { action: "add_note", lead_id: 9007199254740993 }), /too large/));
+test("update cannot set tags, stage, owner or visibility", () => {
+  for (const f of ["tags", "stage", "assignedUserId", "isHidden", "cannotCall", "tagsAdd"]) {
+    assert.match(run("manage_leads", { action: "update", lead_id: "100001", fields: { [f]: "x" } }), /may not set/, f);
+  }
+});
+test("update may set a name, phone and email", () => assert.equal(run("manage_leads", { action: "update", lead_id: "100001", fields: { firstName: "A", phones: ["1"], emails: ["a@b.c"] } }), null));
+test("update_property may not set an id (it would edit an existing record)", () => assert.match(run("manage_leads", { action: "update_property", lead_id: "100001", fields: { id: 5, streetAddress: "x" } }), /may not set: id/));
+test("task create may not set an owner or participants", () => assert.match(run("manage_tasks", { action: "create", fields: { leadId: "100001", type: "Appointment", ownerUserId: 7 } }), /may not set: ownerUserId/));
+test("unknown top-level argument is refused", () => assert.match(run("manage_leads", { action: "add_note", lead_id: "100001", owner: "x@y.z" }), /may not use: owner/));
+test("an action with no field list is blocked", () => {
+  const c = cfg();
+  delete c.allowedFields["manage_leads.add_note"];
+  assert.match(run("manage_leads", { action: "add_note", lead_id: "100001" }, c), /no field list/);
+});
+test("fields must be an object", () => assert.match(run("manage_leads", { action: "add_note", lead_id: "100001", fields: "content" }), /must be an object/));
+test("write limit applies", () => {
+  const s = { writes: 0 };
+  const c = cfg();
+  for (let i = 0; i < 3; i++) assert.equal(run("manage_leads", { action: "add_note", lead_id: "100001" }, c, s), null);
+  assert.match(run("manage_leads", { action: "add_note", lead_id: "100001" }, c, s), /write limit/);
+});
+test("empty allow-list and no pin blocks all writes", () => assert.match(run("manage_leads", { action: "add_note", lead_id: "100001" }, { ...cfg(), allowedLeadIds: [] }), /no lead has been confirmed/));
+test("leadIdsIn finds every spot", () => assert.deepEqual(leadIdsIn({ lead_id: 1, leadId: 2, ids: [3, 4], fields: { leadId: 5 } }), [1, 2, 3, 4, 5]));
+
+// ---- pin mode (allowedLeadIds empty): the lead is the one a name search for the reviewed name returns exactly once ----
+const pinCfg = () => ({ ...cfg(), allowedLeadIds: [], leadName: { firstname: "Test", lastname: "Testerson" } });
+const text = (o) => [{ type: "text", text: JSON.stringify(o) }];
+const lead = (id, first, last) => ({ leadId: id, firstName: first, lastName: last });
+const nameSearch = { filters: { key: "Test Testerson" } };
+const see = (input, leads, { isError = false, c = pinCfg(), s = { writes: 0, pinned: null }, structured } = {}) => {
+  consider("mcp__lofty__search_leads", input, structured ? [] : text({ _metadata: { total: leads.length }, leads }), structured, isError, c, s);
+  return s;
+};
+const note = (id) => ({ action: "add_note", lead_id: id, fields: { content: "x" } });
+
+test("pin: exactly one lead with the reviewed name is pinned, and only that lead can be written to", () => {
+  const s = see(nameSearch, [lead(5001, "Test", "Testerson")]);
+  assert.equal(s.pinned, "5001");
+  assert.equal(run("manage_leads", note("5001"), pinCfg(), s), null);
+  assert.match(run("manage_leads", note("5002"), pinCfg(), s), /not the lead this memo was confirmed for/);
+  assert.match(run("manage_tasks", { action: "create", fields: { leadId: "5002" } }, pinCfg(), s), /not the lead this memo was confirmed for/);
+  assert.match(run("manage_leads", { action: "update", ids: ["5001", "5002"] }, pinCfg(), s), /5002/);
+});
+test("pin: before any search, a write is blocked and the reason tells the model what to do", () => {
+  assert.match(run("manage_leads", note("5001"), pinCfg(), { writes: 0, pinned: null }), /search for the lead by name/);
+});
+test("pin: two leads with that name pin nothing (a duplicate is for a person to resolve)", () => {
+  const s = see(nameSearch, [lead(5001, "Test", "Testerson"), lead(5002, "Test", "Testerson")]);
+  assert.equal(s.pinned, null);
+});
+test("pin: one lead with a different name pins nothing", () => assert.equal(see(nameSearch, [lead(5003, "Tess", "Testerson")]).pinned, null));
+test("pin: a search by id never pins, even for a lead with the reviewed name", () => {
+  assert.equal(see({ ids: ["5001"] }, [lead(5001, "Test", "Testerson")]).pinned, null);
+  assert.equal(see({ filters: { key: "Test Testerson" }, ids: ["5001"] }, [lead(5001, "Test", "Testerson")]).pinned, null);
+});
+test("pin: an error result never pins", () => assert.equal(see(nameSearch, [lead(5001, "Test", "Testerson")], { isError: true }).pinned, null));
+test("pin: no results, or a result that is not JSON, pins nothing", () => {
+  assert.equal(see(nameSearch, []).pinned, null);
+  const s = { writes: 0, pinned: null };
+  consider("mcp__lofty__search_leads", nameSearch, [{ type: "text", text: "not json" }], undefined, false, pinCfg(), s);
+  assert.equal(s.pinned, null);
+});
+test("pin: the first pin stands; a later search cannot move it", () => {
+  const s = see(nameSearch, [lead(5001, "Test", "Testerson")]);
+  see(nameSearch, [lead(5009, "Test", "Testerson")], { s });
+  assert.equal(s.pinned, "5001");
+});
+test("pin: case and spacing do not matter, and a missing last name matches on the first name", () => {
+  assert.equal(see(nameSearch, [lead(5001, "  test ", "TESTERSON")]).pinned, "5001");
+  assert.equal(see({ filters: { key: "Test" } }, [lead(5004, "Test", "Anything")], { c: { ...pinCfg(), leadName: { firstname: "Test", lastname: null } } }).pinned, "5004");
+});
+test("pin: structured content works too", () => assert.equal(see(nameSearch, null, { structured: { leads: [lead(7, "Test", "Testerson")] } }).pinned, "7"));
+test("pin: only search_leads can pin", () => {
+  const s = { writes: 0, pinned: null };
+  consider("mcp__lofty__search_lead_activities", nameSearch, text({ leads: [lead(5001, "Test", "Testerson")] }), undefined, false, pinCfg(), s);
+  assert.equal(s.pinned, null);
+});
+test("pin: a fixed allowed list still works as before and never pins", () => {
+  const s = see(nameSearch, [lead(5001, "Test", "Testerson")], { c: cfg() });
+  assert.equal(s.pinned, null);
+  assert.equal(run("manage_leads", note("100001"), cfg(), s), null);
+  assert.match(run("manage_leads", note("5001"), cfg(), s), /not on the allowed list/);
+});
+test("pin: an unsafe big id is not pinned", () => assert.equal(see(nameSearch, [lead(9007199254740993, "Test", "Testerson")]).pinned, null));
+test("config: pin mode needs the reviewed name, or the config is invalid and everything is blocked", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-"));
+  const write = (o) => { const f = join(dir, "g.json"); writeFileSync(f, JSON.stringify(o)); return f; };
+  const base = { allowedLeadIds: [], allowedWrites: { manage_leads: ["add_note"] } };
+  assert.equal(loadConfig(write(base)), null);
+  assert.equal(loadConfig(write({ ...base, leadName: { firstname: "  " } })), null);
+  assert.equal(loadConfig(write({ ...base, leadName: { firstname: "Test", lastname: "Testerson" } })).leadName.firstname, "Test");
+  assert.notEqual(loadConfig(write({ ...base, allowedLeadIds: ["1"] })), null);        // a fixed list needs no name
+});

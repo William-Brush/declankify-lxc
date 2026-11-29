@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Offline stand-in for the Lofty MCP server (Streamable HTTP, JSON-RPC 2.0), standard library only.
+
+Serves a few of Lofty's real tool names with loose input schemas, records every tools/call to a log, and
+returns canned results. It does NOT reproduce Lofty's real validation: it exists to prove that Pi connects,
+that the guard extension blocks what it should, and that the runner records what happened. Test tool.
+
+  mock_lofty_mcp.py --port 18100 --log calls.jsonl
+"""
+import argparse, json, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ARGS = None
+LOCK = threading.Lock()
+OBJ = {"type": "object", "additionalProperties": True}
+TOOLS = [
+    ("search_leads", "READ. Filter leads or fetch by id."),
+    ("search_lead_activities", "READ. Notes, calls, texts, emails of a lead."),
+    ("search_tasks", "READ. Tasks and appointments."),
+    ("manage_leads", "WRITE. create/update/assign/update_property/add_inquiry/trash/add_note/..."),
+    ("manage_tasks", "WRITE. create/update/delete/complete tasks."),
+    ("send_message", "WRITE. Sends SMS or email to a lead."),
+    ("notify_agent", "WRITE. Notifies an agent."),
+]
+LEADS = {
+    "100001": {"leadId": 100001, "firstName": "Test", "lastName": "Lead", "phones": [], "emails": []},
+    "100002": {"leadId": 100002, "firstName": "Real", "lastName": "Client", "phones": ["555-0100"], "emails": []},
+}
+
+
+def result(text, is_error=False):
+    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, obj=None):
+        raw = b"" if obj is None else json.dumps(obj).encode()
+        self.send_response(code)
+        if obj is not None:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        self._send(405, {"error": "no server-initiated stream"})
+
+    def do_DELETE(self):
+        self._send(200, {})
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        msg = json.loads(self.rfile.read(n) or b"{}")
+        method, mid = msg.get("method"), msg.get("id")
+        if mid is None:  # notification
+            return self._send(202)
+        if method == "initialize":
+            return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": {
+                "protocolVersion": msg["params"].get("protocolVersion", "2025-06-18"),
+                "capabilities": {"tools": {}}, "serverInfo": {"name": "mock-lofty", "version": "0"},
+                "instructions": "Mock of the Lofty MCP server for offline tests."}})
+        if method == "tools/list":
+            tools = [{"name": n_, "description": d, "inputSchema": OBJ} for n_, d in TOOLS]
+            return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": {"tools": tools}})
+        if method == "tools/call":
+            p = msg["params"]
+            with LOCK:
+                with open(ARGS.log, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"tool": p["name"], "arguments": p.get("arguments", {}),
+                                        "auth_present": bool(self.headers.get("Authorization"))}) + "\n")
+            a = p.get("arguments", {})
+            if p["name"] == "search_leads":
+                ids = [str(i) for i in a.get("ids", [])]
+                key = json.dumps(a.get("filters", {})).lower()
+                hits = [v for k, v in LEADS.items() if k in ids or (not ids and (v["lastName"].lower() in key or v["firstName"].lower() in key))]
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"leads": hits}))})
+            if p["name"].startswith("search_"):
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"items": []}))})
+            return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"ok": True, "echo": a}))})
+        return self._send(200, {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}})
+
+
+def main():
+    global ARGS
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--log", required=True)
+    ARGS = ap.parse_args()
+    open(ARGS.log, "w").close()
+    srv = ThreadingHTTPServer(("127.0.0.1", ARGS.port), H)
+    print(f"mock_lofty_mcp listening on 127.0.0.1:{ARGS.port}", file=sys.stderr, flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
