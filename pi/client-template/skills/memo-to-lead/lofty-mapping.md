@@ -36,7 +36,7 @@ Only fill what Lofty does not already hold. Never overwrite a value that is ther
 
 | Payload | Lofty | Notes |
 |---|---|---|
-| `firstname`, `lastname` | `manage_leads` `update`: `fields.firstName`, `fields.lastName` | Normally not needed: you found the lead by this name. Only set a field the lead lacks (for example a missing last name). 30 characters each. |
+| `firstname`, `lastname` | `manage_leads` `update`: `fields.firstName`, `fields.lastName` | Normally not needed: you found the lead by this name. Only set a field the lead lacks (for example a missing last name). 30 characters each. **If the payload has only one name (`lastname` is `null`), never set either name:** that one name may be the lead's last name, and the server's guard refuses the call. |
 | `phonenumber` | `update`: `fields.phones: ["<number>"]` | Only if the lead has no phone. Otherwise add the new number to the note instead. *Unconfirmed:* whether `phones` replaces or adds. That is why existing values are read first and never overwritten. |
 | `email` | `update`: `fields.emails: ["<email>"]` | Same rule. |
 | `address` | `update_property`: `fields: {streetAddress: "<address>", mailAddress: true}` | A mailing address. Skip if the lead already has one. |

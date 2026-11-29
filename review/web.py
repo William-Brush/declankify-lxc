@@ -33,6 +33,7 @@ import html
 import json
 import os
 import re
+import unicodedata
 import sys
 import time
 from dataclasses import dataclass
@@ -420,8 +421,13 @@ def render_lookup(mv: R.MemoView) -> str:
     if lc:
         s = lc["status"]
         if s == "matched":
-            where = next((c["address"] for c in lc.get("candidates") or [] if c.get("address")), None)   # the lead's address, so a same-named stranger is noticed
-            return f'<p class="rec-found">{icon("check")}Found in Lofty{(" · " + esc(where)) if where else ""}</p>'
+            cands = lc.get("candidates") or []
+            where = next((c["address"] for c in cands if c.get("address")), None)   # the lead's address, so a same-named stranger is noticed
+            # One spoken name can be a first OR a last name ("Testerson" for Test Testerson): say which lead it found, so a wrong one is noticed.
+            full = " ".join(v for v in ((cands[0].get("firstname") or "").strip(), (cands[0].get("lastname") or "").strip()) if v) if len(cands) == 1 else ""
+            fold = lambda v: " ".join(unicodedata.normalize("NFKC", v).lower().split())   # noqa: E731
+            as_name = f" as {esc(full)}" if full and fold(full) != fold(mv.lead_name) else ""
+            return f'<p class="rec-found">{icon("check")}Found in Lofty{as_name}{(" · " + esc(where)) if where else ""}</p>'
         if s == "not_found":
             return (f'<p class="rec-flag">{icon("warn")}No lead named {name} found in Lofty. If this is a new contact, add them in Lofty '
                     'first, then send. If the name is wrong, fix it.</p>')

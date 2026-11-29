@@ -500,6 +500,7 @@
     d.classList.remove('is-closing');
     d.showModal();                                               // focus trap, Escape, inert page: all native
     document.documentElement.classList.add('sheet-open');        // and the page behind does not scroll
+    startFit();                                                  // and it stays above the on-screen keyboard (6b)
     const first = $('input:not([type=hidden]), textarea', form);
     if (first) {
       first.focus({ preventScroll: true });
@@ -512,6 +513,7 @@
     if (!sheet || !sheet.open) return;
     const d = sheet, origin = sheetOrigin, home = sheetHome, form = $('.sheet-body form', d);
     const finish = () => {
+      stopFit();
       document.documentElement.classList.remove('sheet-open');
       d.classList.remove('is-closing');
       d.close();
@@ -526,6 +528,66 @@
     if (RM.matches) return finish();
     d.classList.add('is-closing');
     setTimeout(finish, 210);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // 6b. the sheet sits on top of the on-screen keyboard, not under it (Will, 2026-11-29, on his iPhone).
+  // iOS Safari does not shrink the page, dvh or position:fixed when the keyboard opens: only the VISUAL viewport shrinks, so a sheet
+  // at bottom:0 stays behind the keyboard. While the sheet is open, and only while a keyboard covers part of the screen, the sheet is
+  // placed by the visual viewport instead: its bottom on the keyboard's top edge, its height capped to what is still visible, and the
+  // focused field scrolled into view inside it. Chrome on Android resizes the page itself (viewport meta interactive-widget), so there
+  // nothing is covered and this does nothing. Styles are set through the CSSOM (allowed by the CSP), never a style="" attribute.
+
+  const KEYBOARD_MIN = 80;          // px of screen covered before we call it a keyboard (toolbar changes are smaller)
+  let fitRaf = 0, fitRO = null;
+
+  // Pure: where the sheet goes. layoutH: the page's own height (does not change with the keyboard); vv: {height, offsetTop, scale};
+  // sheetH: the sheet's natural height. null = leave the stylesheet's placement alone.
+  function sheetPlacement(layoutH, vv, sheetH) {
+    if (!vv || !(vv.height > 0) || (vv.scale || 1) > 1.05) return null;          // zoomed in: the reader is panning on purpose
+    if (layoutH - vv.height < KEYBOARD_MIN) return null;
+    const maxH = Math.max(160, Math.floor(vv.height - 12));
+    const top = Math.max(vv.offsetTop, Math.round(vv.offsetTop + vv.height - Math.min(sheetH, maxH)));
+    return { top, maxH };
+  }
+
+  function clearFit() {
+    if (!sheet) return;
+    ['top', 'bottom', 'max-height'].forEach((p) => sheet.style.removeProperty(p));
+  }
+
+  function fitSheet() {
+    fitRaf = 0;
+    const vv = window.visualViewport;
+    if (!sheet || !sheet.open || !vv) return;
+    const layoutH = document.documentElement.clientHeight;
+    if (!sheetPlacement(layoutH, vv, 0)) return clearFit();
+    sheet.style.setProperty('max-height', `${Math.max(160, Math.floor(vv.height - 12))}px`);
+    sheet.style.setProperty('bottom', 'auto');
+    const place = sheetPlacement(layoutH, vv, sheet.offsetHeight);
+    sheet.style.setProperty('top', `${place.top}px`);
+    const f = document.activeElement;
+    if (f && sheet.contains(f) && f.matches('input, textarea, select')) f.scrollIntoView({ block: 'nearest' });
+  }
+  const queueFit = () => { if (!fitRaf) fitRaf = requestAnimationFrame(fitSheet); };
+
+  function startFit() {
+    const vv = window.visualViewport;
+    if (!vv || !sheet) return;
+    vv.addEventListener('resize', queueFit);
+    vv.addEventListener('scroll', queueFit);                     // iOS pans the visual viewport (offsetTop) to show a focused field
+    sheet.addEventListener('focusin', queueFit);
+    if (typeof ResizeObserver === 'function') { fitRO = new ResizeObserver(queueFit); fitRO.observe(sheet); }
+    queueFit();
+  }
+
+  function stopFit() {
+    const vv = window.visualViewport;
+    if (vv) { vv.removeEventListener('resize', queueFit); vv.removeEventListener('scroll', queueFit); }
+    if (sheet) sheet.removeEventListener('focusin', queueFit);
+    if (fitRO) { fitRO.disconnect(); fitRO = null; }
+    if (fitRaf) { cancelAnimationFrame(fitRaf); fitRaf = 0; }
+    clearFit();
   }
 
   // ---------------------------------------------------------------------------------------------------------------

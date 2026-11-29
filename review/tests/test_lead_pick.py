@@ -86,6 +86,15 @@ class WhatTheCardShows(PickBase):
         self.assertIn("Found in Lofty · 12 Oak Lane, Albany, OR 97321", v)
         self.assertNotIn("Chosen", v)
 
+    def test_a_matched_lead_whose_full_name_differs_from_what_was_said_is_named(self):
+        # One spoken name may be a last name ("Testerson" for Test Testerson, 2026-11-29): the card says which lead it found.
+        self.check("matched", candidates=[cand(1, first="Tester", last="Testerston", address="12 Oak Lane")], n=1)
+        self.assertIn("Found in Lofty as Tester Testerston · 12 Oak Lane", visible(self.card()))
+        self.check("matched", candidates=[cand(1, first="TEST", last=" testerston")], n=1)    # same name, other case: not repeated
+        self.assertNotIn("Found in Lofty as", visible(self.card()))
+        self.check("matched", candidates=[cand(1, first="<b>x</b>", last="Y")], n=1)
+        self.assertIn("as &lt;b&gt;x&lt;/b&gt; Y", self.card())
+
     def test_a_matched_lead_with_no_address_just_says_found(self):
         self.check("matched", candidates=[cand(1)], n=1)
         v = visible(self.card())

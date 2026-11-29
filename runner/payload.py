@@ -230,6 +230,9 @@ def normalise(obj: dict, ctx: Context, transcript: str) -> Checked:
         item = _property_item(p, rep)
         if item["address"] and not _in_transcript(item["address"], transcript):
             added.append(f"[check] property address {item['address']!r} was not found verbatim in the transcript.")
+        if not any(item.get(k) is not None for k in ("address", "bd", "bth", "sqft", "style", "value")):
+            added.append(f"[check] property {i} has no address or details, so it may belong in the note instead "
+                         "(delete it here and add its words to the note if so).")
         props.append(item)
 
     notes = obj.get("notes")
