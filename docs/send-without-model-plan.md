@@ -1,6 +1,6 @@
 # Plan: Send without the model (Phase B), type changes and add-or-replace on the card
 
-Branch: `feature/send-script` (cut from `dev`). Status: DRAFT 2 (2026-11-30): draft 1 reviewed by Opus; its findings and a read-only probe of the test lead are folded in ("Review 1" at the end). Decision entry when built: D17.
+Branch: `feature/send-script` (cut from `dev`). Status: BUILT on `feature/send-script` (2026-11-30), behind `apply_engine` (default `model`); not merged, not deployed. Draft 2 of the plan: draft 1 reviewed by Opus; its findings and a read-only probe of the test lead are folded in ("Review 1" at the end). Built as planned except: replacing a mailing address or an existing property is not offered (needs a probe, Part 4c); shadow mode dropped (Review 1, item 4). Decision entry when built: D17.
 
 **Will's words, 2026-11-30:** "I thought we changed the send to be programmatic rather than via llm calls to speed up the process even faster so where the LLM is only handling the reasoning and logic to process voice memos into the JSON payload." Then "Yes, plan and build", and, while it was being planned: "make sure to build in the user's ability to change the payload send field type like from reminder task to note, or note to another. Give the user the ability to overwrite or append new lead data information if that's an option like a second phone number or another property to the lead." Earlier (2026-11-29, apply-speedup plan): direction away from LLM writes at Send; the payload was verified by the client; nothing incorrect may slip past.
 

@@ -91,7 +91,7 @@ Real timings from CT110 where we have them (2026-11-28/29). Phases are the `phas
 | 9 | Send | "Run queued changes now". For every ready memo the page writes one small request file to `outbox/` holding the memo id, the sha256 of `payload.json`, the sha256 of the marks, when it was queued and who pressed. It writes nothing else and has no Lofty client | instant | `held` (card shows "on its way") |
 | 10 | Trigger | A second `.path` unit sees the file and starts the runner, which takes requests before anything new | seconds | |
 | 11 | Re-check | The runner refuses if the memo is no longer held, or either hash changed, or something is undecided. Otherwise `review.py` builds the final payload (the one place that decides what is sent) and `payload.revalidate` re-checks shape and offsets. Then, unless the client chose a lead, the name check runs again for the FINAL name (about 2 s, read-only): no lead, or several and none chosen, sends the memo back to the queue at once with a reason and no apply run | instant to 2 s | |
-| 12 | Apply | A second Pi container with only the Lofty tools. The model finds the lead, reads before writing, writes, reports. Every call passes the guard | 68 to 140 s per memo; a two-memo Send took 3 min 36 s (the memos run one after the other) | `applying` |
+| 12 | Apply | A second Pi container with only the Lofty tools. The model finds the lead, reads before writing, writes, reports. Every call passes the guard. **[built, D17]** With `apply_engine: script` there is no model here: a fixed script writes the words the card showed (section 6b) | 68 to 140 s per memo on Qwen; 50 s for the first on Inkling (6 turns, Lofty itself 1.0 s); the script path a few seconds | `applying` |
 | 13 | Record | `applied.json` (every call and answer), `apply.events.jsonl` (the full transcript of the run), `apply-report.json`, `digest.md`, `reviews/<client>/sent/<id>.json`, one line in `push.log.jsonl`, the lead id in `leads.log.jsonl` | instant | `applied`, `apply_failed`, or back to `held` (`dismissed`, when the client deleted every item, is decided at step 11 with no apply run) |
 
 Of these steps the model does only two: it writes the payload (4) and it executes the writes (12). Everything else is ordinary code that can be read.
@@ -204,6 +204,17 @@ lead being changed in Lofty by someone else. Tested by 80 guard tests (`pi/clien
 non-root, without Linux capabilities.
 
 ---
+
+## 6b. Send without the model [built, D17; not deployed]
+
+Will, 2026-11-30: the model should only turn the voice memo into the payload; Send should be programmatic. Built on `feature/send-script`, behind `"apply_engine": "script"` (default `"model"`). Plan and Opus review: `docs/send-without-model-plan.md`.
+
+- **One composer.** `runner/compose.py` turns the reviewed payload into the exact note and task words and the property fields. The card shows them ("What Send will write to Lofty") and the runner sends the same plan, so the words the client approves are the words written. The writer adds only what depends on Lofty's live answer, and the card says that part in words: the list of phones a replace or an add produces, the audit note naming his old numbers, whether he already has a mailing address.
+- **The writer.** `lofty-apply.mjs` runs in the agent container like the name check (no model, the same key). It refuses a plan file whose sha256 is not the runner's. One plain name search: the guard's own `consider()` pins the lead or nothing is written. Every call, read or write, first goes through the guard's own `decide()`, and `observe()`/`consider()` run after every answer exactly as in Pi, so the guard of section 6 is unchanged. The tool names are constants.
+- **Sending twice.** Every note and task ends with a tag made from its own content (`[memo <id> n-<hash>]`). Only after an earlier attempt does the writer read the lead's notes and tasks first: the old whole-memo tag means already applied; an item whose tag and text are there is skipped. A property is sent again (Lofty merges the same address).
+- **Read-back.** Each written item is fetched back by its id (note id, task id; the lead for phones, emails, properties). Not seen: "sent, not yet seen in Lofty", never written again.
+- **On the card.** The client can also send an item as another kind: a reminder or a property into the note, a note as a reminder (the reminder form must be saved, so the due time is always confirmed).
+- **Tests:** composer 10, writer 23 (Node, a fake Lofty in Lofty's real shapes), runner 11, a real-Pi end-to-end run of the real writer against the mock Lofty (a re-send writes no note or task twice), page and browser tests for the moves and the panel. **Not yet:** a run against real Lofty (`--dry-send` first, then one labelled memo on the test lead, both on Will's go).
 
 ## 7. Does the model's payload match Lofty's tool schemas? [audit 2026-11-29; the fixes are live]
 
