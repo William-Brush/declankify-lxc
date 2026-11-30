@@ -31,7 +31,7 @@ A Proxmox LXC named `DeClankify` (Ubuntu 26.04 LTS, unprivileged, 2 cores, 4 GB 
 | `Dockerfile.pi`, `pi/models.json.example` | Pi agent image (uid 10001) and its model config template |
 | `lookup-batch.sh`, `pi/client-template/lookup/` | the Lofty name check (decision D13): one read-only `search_leads`, no model, before a memo reaches the review page. See `runner/README.md` |
 | `runner/`, `agent-batch.sh` | the memo runner (a memo lands, Pi extracts, a program checks, Pi applies to Lofty), its systemd units and tests; `agent.sh` without a terminal. See `runner/README.md` |
-| `pi/client-template/`, `install-agent-home.sh`, `sync-skill.sh` | what goes into each client's agent home: the memo skill, `lofty-guard`, vLLM and Lofty config templates |
+| `pi/client-template/`, `install-agent-home.sh`, `sync-skill.sh` | what goes into each client's agent home: the memo skill, `lofty-guard`, model (API portal, vLLM for rollback) and Lofty config templates |
 | `review/`, `Dockerfile.review`, `install-review.sh` | the client's review page (a queue, a Send button, a login), its container image (uid 10003) and the script that installs its server side. See `review/README.md` |
 | `serve.json`, `serve-with-review.json`, `env.example`, `.dockerignore` | Funnel config (intake only: live), the same plus the review page on `:8443` (**not live**), `.env` template (no secrets), build-context excludes |
 
