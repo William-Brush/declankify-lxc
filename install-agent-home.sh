@@ -24,6 +24,7 @@ p = sys.argv[1]
 s = json.load(open(p)) if os.path.exists(p) else {}
 s["defaultThinkingLevel"] = "medium"
 s.setdefault("modelThinkingLevels", {})["local-vllm/Qwen3.8-27B-INT8"] = "medium"
+s["modelThinkingLevels"]["portal/Inkling-2-Mini"] = "medium"  # not sent: that provider has supportsReasoningEffort false (D16)
 with open(p, "w") as f:
     json.dump(s, f, indent=2)
     f.write("\n")
