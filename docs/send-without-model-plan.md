@@ -109,3 +109,9 @@ One Python module decides every word and field the script will write. The runner
 6. The script cuts answers to 600 characters and computes `read_contact` itself; it returns the name classification so the pre-Send lookup is skipped.
 7. A move to a reminder is made only by saving the reminder form, so the client always confirms the due date.
 Also seen while probing: the first real Send on Inkling (memo 1623, 2026-11-30 00:39 UTC) took 50 s for 6 model turns and 4 writes, of which Lofty itself was 1.0 s.
+
+## Dry run against real Lofty (2026-11-30, Will: "Yes, dry run it"; reads only, nothing written)
+Run from a temporary copy of `dev` on CT110 with the live agent container and Lofty key; its guard config, plan file and output lived in a temp folder (the live guard config was checked unchanged by sha256), then removed. Two memos already sent on the model path, each as a first Send and as a re-send:
+- `RR-20261129-1201-367149` (Test Testerson; phone, 12 Oak Lane, a reminder): lead pinned by the plain name search; it WOULD write the reminder; the phone was not written (that reviewed payload predates contact mode, so it has no replace-or-add choice: the old rule, he already has one); 12 Oak Lane left as it is (already his). As a re-send: the model's old `[memo <id>]` tag found, `already_applied`, nothing would be written.
+- `RR-20261128-2200-718089` (one name, "Testerson"): pinned by last name; it WOULD write the note and the reminder. As a re-send: `already_applied`.
+- About 0.3 s inside the script for each (plus the container start), against 50 s for the model's Send of memo 1623.
