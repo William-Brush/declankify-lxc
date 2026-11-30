@@ -23,6 +23,8 @@ import json, os, sys
 p = sys.argv[1]
 s = json.load(open(p)) if os.path.exists(p) else {}
 s["defaultThinkingLevel"] = "medium"
+# D16: an interactive `pi --<client>` starts on the portal model too, so its tokens are logged by the API portal.
+s["defaultProvider"], s["defaultModel"] = "portal", "Inkling-2-Mini"
 s.setdefault("modelThinkingLevels", {})["local-vllm/Qwen3.8-27B-INT8"] = "medium"
 s["modelThinkingLevels"]["portal/Inkling-2-Mini"] = "medium"  # not sent: that provider has supportsReasoningEffort false (D16)
 with open(p, "w") as f:
