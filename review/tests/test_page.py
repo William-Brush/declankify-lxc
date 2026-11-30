@@ -128,7 +128,7 @@ class Rows(Sample):
         for r in open_rows:
             self.assertIn(" data-swipe>", r)
             self.assertIn('<div class="item-bg" aria-hidden="true">', r)
-            acts = re.search(r'<div class="item-actions">(.*?)</div></div></li>$', r, re.S).group(1)
+            acts = re.search(r'<div class="item-actions">(.*?)</div>(<div class="item-moves">.*?</div>)?</div></li>$', r, re.S).group(1)
             self.assertRegex(acts, r'^<form class="act act--accept" method="post" action="/mark">.*?name="action" value="accept">'
                                    r'<button class="btn btn--accept" data-action="accept">.*?(Accept|That’s fine)</button></form>'
                                    r'<details class="act act--edit" data-sheet data-sheet-title="Edit [a-z]+" data-sheet-kind="[a-z]+">'
@@ -139,10 +139,12 @@ class Rows(Sample):
     def test_the_edit_form_says_save_changes_and_nothing_inside_it_is_called_cancel(self):
         page = self.page()
         sheets = re.findall(r"<details [^>]*data-sheet[ >].*?</details>", page, re.S)
-        self.assertEqual(len(sheets), 9)                                     # 6 open items + "Wrong name?" on each of the 3 open cards
+        moves = [d for d in sheets if 'data-sheet-title="Make it a reminder"' in d]       # D17: one per open note
+        self.assertEqual(len(sheets) - len(moves), 9)                        # 6 open items + "Wrong name?" on each of the 3 open cards
+        self.assertEqual(len(moves), len(re.findall(r'data-kind="note" data-mark="none" data-swipe', page)))
         for d in sheets:
             self.assertNotIn("Cancel", d)
-            self.assertRegex(d, r'<button class="btn btn--primary">(Save changes|Save name)</button></form></details>$')
+            self.assertRegex(d, r'<button class="btn btn--primary">(Save changes|Save name|Send it as a reminder)</button></form></details>$')
         js = (W.STATIC / "app.js").read_text()
         self.assertIn('data-sheet-close>Close</button>', js)                # the sheet's own button is "Close"
         self.assertNotIn(">Cancel<", js)

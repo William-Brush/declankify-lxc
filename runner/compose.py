@@ -84,6 +84,25 @@ def note_lines(payload: dict) -> list[str]:
     return [x for x in lines if x.strip()]
 
 
+def reminder_line(r: dict) -> str:
+    """A reminder the client chose to send as part of the note instead (D17): its title, then the words he said."""
+    title, msg = str(r.get("title") or "").strip(), str(r.get("message") or "").strip()
+    return f"{title}: {msg}" if title and msg and title != msg else (title or msg)
+
+
+def property_line(p: dict) -> str:
+    """A sell-side property the client chose to send as part of the note instead (D17): its address, what he said, and its numbers."""
+    bits = [f"{p[k]} {u}" for k, u in (("bd", "bd"), ("bth", "ba"), ("sqft", "sq ft")) if p.get(k) is not None]
+    if p.get("value") is not None:
+        bits.append(_money(p["value"]))
+    if p.get("style"):
+        bits.append(str(p["style"]))
+    if p.get("daysonmarket") is not None:
+        bits.append(f"{p['daysonmarket']} days on market")
+    head = ": ".join(x for x in (p.get("address"), p.get("description")) if x) or "A property"
+    return head + (f" ({', '.join(bits)})" if bits else "")
+
+
 def task_body(r: dict) -> str:
     return f"{r.get('title') or ''}\n\nFrom the memo: \"{r.get('message') or ''}\""
 

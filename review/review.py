@@ -49,8 +49,13 @@ from zoneinfo import ZoneInfo
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "runner"))
 import payload as P  # noqa: E402  (the runner's checks: used to keep a changed reminder time honest)
+import compose as C  # noqa: E402  (D17: the exact words a Send writes; the card shows them, the runner sends them)
 
-MARKS = ("accept", "delete", "change", "clear")   # "clear" is undo: the latest mark on a row wins, and a clear leaves it unmarked
+MARKS = ("accept", "delete", "change", "clear", "move")   # "clear" is undo: the latest mark on a row wins, and a clear leaves it unmarked
+# D17, Will 2026-11-30: the client can send an item as another kind. A reminder or a property can go into the note; a note can become a reminder
+# (only by saving the reminder form, so its due time is one the client confirmed). `move` carries {"to": "note"} or {"to": "reminder", title,
+# message, timedueby}; review.final_payload (the one place deciding what is sent) applies it.
+MOVES = {"reminder": ("note",), "property": ("note",), "note": ("reminder",)}
 KINDS = ("lead", "property", "note", "reminder")
 # What the client may change on each kind of row (the payload's own field names).
 EDITABLE = {
@@ -176,6 +181,9 @@ class MemoView:
     lead_check: dict | None = None    # the runner's Lofty name check (D13), only while it is about the name that will be used: {status, searched, n}
     lead_check_outdated: bool = False  # a check exists but was for another name (the name was fixed since): say Lofty checks at Send
     lead_pick: dict | None = None     # the lead the client chose among several with this name (D14): that candidate {id, firstname, lastname, address}; only while it still stands
+    default_due: str | None = None    # the day after the recording at the client's default time: what a note made into a reminder starts with (D17)
+    plan: dict | None = None          # D17: compose.py's plan for the payload as reviewed so far: the exact words a Send would write
+    plan_error: str | None = None     # why the reviewed payload could not be sent as it stands (revalidate's words)
 
 
 @dataclass
@@ -418,7 +426,7 @@ class Store:
                     r.stale = True     # `--retry` rewrites payload.json: the same id can now be a different change. Never inherit its mark.
                 elif ev:
                     r.mark, r.marked_at = ev["mark"], ev["at"]
-                    r.new_value = ev.get("new") if ev["mark"] == "change" else None
+                    r.new_value = ev.get("new") if ev["mark"] in ("change", "move") else None
         if name_edit:
             self._recheck_after_name_fix(mv)
         if held:       # also while a Send is waiting: the runner reads the pick through this
@@ -426,6 +434,15 @@ class Store:
             if mv.push_error and mv.lead_check and mv.lead_check["status"] == "matched":
                 mv.lead_check = None       # the last Send found no single lead by this name: "Found in Lofty" beside that would contradict it
             mv.lead_pick = self._lead_pick(marks.get(f"{memo_id}:{PICK_ROW}"), mv.lead_check)
+            try:
+                ctx = P.context_for(memo_id, meta, self.tz, self.default_reminder_time)
+                mv.default_due = P.fix_timedueby(None, ctx, [], "due time")
+                if isinstance(payload, dict):
+                    mv.plan = C.compose(P.revalidate(self.final_payload(mv), ctx, self.contact_mode).payload, memo_id, self.contact_mode)
+            except P.PayloadError as exc:
+                mv.plan_error = str(exc)
+            except Exception:   # noqa: BLE001 - the preview must never take the page down; Send checks again on its own
+                mv.plan, mv.plan_error = None, "the preview could not be made"
         return mv
 
     @staticmethod
@@ -544,7 +561,20 @@ class Store:
         props, rems = list(pl.get("properties") or []), list(pl.get("reminders") or [])
         drop_p: set[int] = set()
         drop_r: set[int] = set()
+        to_note: list[str] = []          # items the client sent as part of the note (D17), in row order
+        new_rems: list[dict] = []        # notes the client sent as a reminder
         for r in mv.rows:
+            if r.mark == "move" and isinstance(r.new_value, dict):
+                if r.kind == "reminder" and r.new_value.get("to") == "note":
+                    drop_r.add(r.index)
+                    to_note.append(C.reminder_line(r.value))
+                elif r.kind == "property" and r.new_value.get("to") == "note":
+                    drop_p.add(r.index)
+                    to_note.append(C.property_line(r.value))
+                elif r.kind == "note" and r.new_value.get("to") == "reminder":
+                    pl["notes"] = None
+                    new_rems.append({k: r.new_value.get(k) for k in ("timedueby", "title", "message")})
+                continue
             eff = r.new_value if r.mark == "change" and r.new_value else r.value
             if r.kind == "lead":
                 if r.mark in ("delete", "change"):
@@ -569,7 +599,9 @@ class Store:
                 elif r.mark == "change":
                     rems[r.index] = {"timedueby": eff.get("timedueby"), "title": eff.get("title"), "message": eff.get("message")}
         pl["properties"] = [p for i, p in enumerate(props) if i not in drop_p]
-        pl["reminders"] = [x for i, x in enumerate(rems) if i not in drop_r]
+        pl["reminders"] = [x for i, x in enumerate(rems) if i not in drop_r] + new_rems
+        if to_note:
+            pl["notes"] = "\n".join(([str(pl["notes"]).strip()] if pl.get("notes") else []) + [x for x in to_note if x])
         return pl
 
     def payload_sha(self, memo_id: str) -> str:
@@ -685,6 +717,8 @@ class Store:
                 raise ReviewError("a lead can only be chosen (or the choice undone)")
             return self.add_pick(str(row_id)[: -len(PICK_ROW) - 1], new, clear=(mark == "clear"), by=by, now=now)
         mv, row = self.find_row(row_id)
+        if mark == "move" and row.mark == "change":
+            raise ReviewError("this one was changed: undo the change first, then send it as another kind")
         if mark == "accept" and row.mark == "change":
             # The page shows only Undo on an edited row, and a stale tab fails its fingerprint, so this is not reachable from the page. It is
             # refused here too: a bare accept after an edit would drop the edit, and with it a replace-or-add choice.
@@ -692,6 +726,8 @@ class Store:
         resulting, checks = None, []
         if mark == "change":
             resulting, checks = self._changed_value(mv, row, new)
+        elif mark == "move":
+            resulting, checks = self._moved_value(mv, row, new)
         elif new:
             raise ReviewError("only a change carries new values")
         event = {"type": "mark", "row_id": row.id, "memo_id": mv.memo_id, "kind": row.kind, "mark": mark,
@@ -798,6 +834,27 @@ class Store:
         if result == row.value:
             raise ReviewError("nothing changed")
         return result, checks
+
+    def _moved_value(self, mv: MemoView, row: Row, new: dict | None) -> tuple[dict, list[str]]:
+        """What a `move` mark records. Refused, never defaulted: a kind a row cannot become, extra fields, a reminder without its words or a real date."""
+        to = (new or {}).get("to") if isinstance(new, dict) else None
+        if to not in MOVES.get(row.kind, ()):
+            raise ReviewError(f"a {row.kind} cannot be sent as a {to or 'something else'}")
+        if row.kind == "property" and row.value.get("agent_representation") == "buy":
+            raise ReviewError("a buy-side property already goes into the note")
+        if to == "note":
+            if set(new) != {"to"}:
+                raise ReviewError("moving to the note carries nothing else")
+            return {"to": "note"}, []
+        bad = set(new) - {"to", "title", "message", "timedueby"}
+        if bad:
+            raise ReviewError(f"cannot set {', '.join(sorted(bad))} on a reminder")
+        title = str(new.get("title") or "").strip()
+        message = str(new.get("message") or "").strip()
+        if not title or not message:
+            raise ReviewError("a reminder needs a title and its words")
+        due, checks = self._check_due(mv, new.get("timedueby"))
+        return {"to": "reminder", "title": title[:200], "message": message, "timedueby": due}, checks
 
     def _check_due(self, mv: MemoView, raw) -> tuple[str, list[str]]:
         m = P.TIMEDUE_RE.match(str(raw or "").strip())
