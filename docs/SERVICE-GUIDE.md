@@ -1,10 +1,10 @@
 # DeClankify: the service, end to end (internal guide)
 
-Written 2026-11-29, brought up to date the same day after D15. For the person who runs the service and presents it. Every claim below was read from the code, a config or a live check on the day
+Written 2026-11-29, brought up to date after D15 and the switch to Inkling-2-Mini (D16, 2026-11-30). For the person who runs the service and presents it. Every claim below was read from the code, a config or a live check on the day
 it is dated; where something is not built, not deployed or not proven, it says so in the same place. There is a client-safe version beside this file:
 `SERVICE-OVERVIEW-CLIENT.md` (no hostnames, addresses, names or internals).
 
-Status tags used throughout (2026-11-29, after D15): **[live]** runs on CT110 (`main`, tag `deployed-2026-11-29-3`) · **[planned]** not written. Everything
+Status tags used throughout (2026-11-30, after D16): **[live]** runs on CT110 (`main`, tag `deployed-2026-11-30`) · **[planned]** not written. Everything
 this guide once marked [built] (D14's lead choice, the admin report, usage tracking, the `kind` and `ids` fixes, Pi 1.7.0) is deployed and on `main`; nothing is
 built-but-not-deployed today.
 
@@ -30,7 +30,7 @@ The design rests on four commitments, each enforced in code rather than by a pro
    quote), so a hostile sentence can reach the tool-holding run only if the client approves it; the guard limits what it could then do. (The transcript file is mounted
    read-only in that container too; the run has no tool that reads files.)
 
-Everything runs on one small Linux container (CT110, Proxmox LXC, 4 CPUs, 4 GB RAM) with a language model on a separate machine on the same network.
+Everything runs on one small Linux container (CT110, Proxmox LXC, 4 CPUs, 4 GB RAM) with a language model (Inkling-2-Mini) on the owner's own GPU machine on the same network, reached through the owner's API portal on that network, which records token counts and never content (D16).
 
 ---
 
@@ -39,7 +39,7 @@ Everything runs on one small Linux container (CT110, Proxmox LXC, 4 CPUs, 4 GB R
 ```
  iPhone Shortcut                       CT110 (one LXC, Docker inside)                                 outside
  ───────────────                ───────────────────────────────────────────────────────          ──────────────
- Record, transcribe             intake ──► buckets/<client>/memos/<id>/                          vLLM box (LAN)
+ Record, transcribe             intake ──► buckets/<client>/memos/<id>/                          API portal (LAN) ► GPU box
  on the phone ──PUT (HTTPS)──►   (FastAPI)    audio.m4a  transcript.txt  meta.json                    ▲  model calls
    via Tailscale Funnel                          │ new folder appears (systemd .path unit)            │
                                                  ▼                                                    │
@@ -69,7 +69,7 @@ Everything runs on one small Linux container (CT110, Proxmox LXC, 4 CPUs, 4 GB R
 | Guard | `lofty-guard.js`, a JavaScript extension loaded inside the Pi process (section 6) | inside the apply run | every Lofty call, before and after |
 | Name check | `lead-lookup.mjs`, a fixed script: one search, no model (section 5) | agent container, `node` as entrypoint | Lofty `search_leads` only |
 | Review page | `review/web.py`: a small web server, standard library only | container, non-root (uid 10003), read-only filesystem, 256 MB | reads `derived/` and `buckets/`, writes `reviews/` only |
-| Model | Qwen3.8-27B (INT8) served by vLLM on another machine on the LAN, thinking level pinned to medium | not on CT110 | receives prompts from the Pi container |
+| Model | Inkling-2-Mini (since 2026-11-30, D16; before that Qwen3.8-27B on vLLM) on the owner's GPU machine, reached through the owner's API portal on the LAN (`192.168.1.108:7001`, not the public address, so the traffic stays off Cloudflare). The portal logs model, app (`declankify-<client>`), token counts and time per call, never content. No reasoning level is sent, so the model thinks at its own default | not on CT110 | receives prompts from the Pi container |
 | Lofty | The client's CRM, reached through Lofty's own MCP server (`https://mcp.lofty.com/mcp`), with an API key | Lofty's cloud | |
 
 ---
@@ -321,7 +321,7 @@ or style, no access log.
 - **Overrides:** `run_memos.py --client <slug> --approve <id>` applies a held memo exactly as extracted, with no client review; `--retry <id>` clears a failed memo (check Lofty first). Both are administrator commands on the host.
 - **The Send trigger:** `declankify-send@<slug>.path` is installed and active; `runner/README.md` still says it was not tried under systemd, and the journal does not show whether it or the 5-minute timer started a given run.
 - **Tests:** guard 80, name-check script 36 (Node; the same 116 also pass inside the live agent image on CT110); runner 173 (13 skipped: they need a real Pi binary; those 13 end-to-end tests were run separately and pass); the review package 393 including 55 in a real Chromium, and the Edit sheet's keyboard test also in WebKit (`QA_ENGINE=webkit`) (all run 2026-11-29); intake has its own suite of 43 test functions (it needs a venv; not re-run for this guide); 13 end-to-end tests drive real Pi 1.7.0 (and passed on 1.6.0) against a mock model and a mock Lofty. These prove the plumbing. **They do not prove the real model follows the skill, nor that real Lofty accepts every call.**
-- **Model speed:** one stream 42.6 tok/s on the current endpoint; two concurrent streams 38.3 each; four about 35.5 each (measured 2026-11-29), so parallel applies are viable. A faster serving endpoint is being set up by the owner.
+- **Model speed:** Inkling-2-Mini, measured 2026-11-30 on 11 real and test memos through the portal: 62 to 83 output tokens per second (Qwen on vLLM: 42.6); extraction 10 to 54 s for 10 of them, one 160 s (it thought for 10,710 tokens; the output limit is 32,768 because thinking shares it). Pi records reasoning as 0 for this server: the thinking is counted in output tokens. The portal serves two engines and up to 4 requests at once per GPU, so parallel applies are viable (not built).
 
 ---
 
@@ -378,7 +378,7 @@ or style, no access log.
 | "Can it send twice?" | Pressing twice cannot: a memo that is no longer waiting is skipped. A partial failure then a manual re-run is the known weak spot (section 8); it is being closed |
 | "How do I know it did what it said?" | `digest.md` and the "Sent to Lofty" history on the page list every change by day and lead; the admin report shows every call and refusal |
 | "Is it secure?" | Layers: Cloudflare Access and the page's own token check; read-only, non-root containers with no capabilities; separate folders per client; the model's key and Lofty's key are held only in the agent's own config (the runner, intake and the page never read them); no firewall egress limits yet, and backups are an open item (section 12) |
-| "How long does it take?" | Memo to card: about 1 to 1.5 minutes (extraction 50 to 87 s). Press to CRM: about 1 to 2.5 minutes per memo today (one after another); faster is planned |
+| "How long does it take?" | Memo to card: usually under a minute on Inkling (extraction 10 to 54 s; a memo the model thinks long about took 160 s). Press to CRM: about 1 to 2.5 minutes per memo on Qwen (one after another; not yet measured on Inkling); faster is planned |
 
 ---
 
@@ -391,6 +391,6 @@ or style, no access log.
 | Install, intake API, tokens, ingress | `README.md` |
 | iPhone Shortcut | `shortcut/BUILD-THE-SHORTCUT.md` |
 | The skill the model follows | `pi/client-template/skills/memo-to-lead/` (source: `projects/DeClankify/memo-to-json-flow/`) |
-| Decisions D1 to D15 | `projects/DeClankify/_shared/decisions.md` |
+| Decisions D1 to D16 | `projects/DeClankify/_shared/decisions.md` |
 | Plans | `docs/name-check-plan.md`, `docs/lead-choice-plan.md`, `docs/apply-speedup-plan.md` |
 | Branches and deploys | `BRANCHING.md` |
