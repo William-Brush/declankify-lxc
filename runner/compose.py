@@ -175,4 +175,5 @@ def property_words(prop: dict) -> str:
     head = f.get("streetAddress") or "(no address)"
     extra = f" ({', '.join(bits)})" if bits else ""
     note = f" Property note: \"{f['note']}\"." if f.get("note") else ""
-    return f"Added to his properties as {head}{extra} (the same address updates that property).{note}"
+    return (f"Added to his properties as {head}{extra}. If he already has this address, it is left as it is "
+            f"(updating an existing property is not confirmed yet).{note}")

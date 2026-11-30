@@ -96,7 +96,9 @@ class Compose(unittest.TestCase):
         self.assertIn("replaces his phone numbers", C.contact_words("phone", {"value": "5035550142", "mode": "replace"}))
         self.assertIn("added to his emails", C.contact_words("email", {"value": "a@example.com", "mode": "add"}))
         self.assertIn("only if he has no phone number", C.contact_words("phone", {"value": "5035550142", "mode": None}))
-        self.assertIn("Added to his properties as 12 Oak Lane (3 bd", C.property_words({"fields": {"streetAddress": "12 Oak Lane", "bedrooms": 3}}))
+        words = C.property_words({"fields": {"streetAddress": "12 Oak Lane", "bedrooms": 3}})
+        self.assertIn("Added to his properties as 12 Oak Lane (3 bd", words)
+        self.assertIn("If he already has this address, it is left as it is", words)
 
 
 if __name__ == "__main__":

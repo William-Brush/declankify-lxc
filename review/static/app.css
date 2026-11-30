@@ -583,6 +583,7 @@ dialog.sheet.is-closing::backdrop { animation: fade-out 220ms var(--ease-in) bot
 .hitem { padding: 10px 12px; border-radius: 14px; background: var(--surface-2); }
 .hitem .item-text { margin-top: 6px; font-size: 16px; }
 .hitem-flag { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--cancel-ink); font-weight: 700; font-size: 14px; }
+.hitem-flag--soft { color: var(--ink-2); }
 .hitem-flag .i { width: 16px; height: 16px; }
 .hist-empty { padding: 18px 4px; color: var(--ink-2); font-size: 17px; }
 

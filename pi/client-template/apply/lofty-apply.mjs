@@ -231,8 +231,13 @@ export async function applyPlan({ plan, cfg, callTool, prior = false, dryRun = f
       }
     }
 
-    // 4c. Properties (a new address is added as another property; the same address updates that one).
+    // 4c. Properties. A new address is ADDED as another property (seen on the test lead). What Lofty does with an address the lead already has
+    // (update it, or add a second copy) has not been seen, so such a property is left as it is and the report says so (D17 review).
     for (const p of plan.properties) {
+      if (p.fields.streetAddress && props.some((x) => addrKey(x?.streetAddress) === addrKey(p.fields.streetAddress))) {
+        report.skipped.push(`property ${p.fields.streetAddress}: he already has this address, so it was left as it is (updating an existing property is not confirmed yet)`);
+        continue;
+      }
       const u = await run("manage_leads", { action: "update_property", ids: [id], fields: p.fields }, true);
       if (u.dry || (u.res && !u.isError)) { report.applied.push(`update_property ${p.fields.streetAddress ?? ""}`.trim()); if (u.rec && p.fields.streetAddress) written.push({ rec: u.rec, kind: "property", address: p.fields.streetAddress }); }
       else failed("manage_leads.update_property", u.refused ? u : u.rec);
@@ -241,7 +246,8 @@ export async function applyPlan({ plan, cfg, callTool, prior = false, dryRun = f
     // 4d. The memo note, part by part.
     for (const n of plan.notes) {
       if (holdNotes) { report.blocked_or_failed.push("note: could not check Lofty for an earlier copy, so it was not written"); continue; }
-      if (notesThere.some((c) => c.includes(n.tag) && squash(c) === squash(n.content))) { report.skipped.push("note: already in Lofty"); continue; }
+      const seen = notesThere.findIndex((c) => c.includes(n.tag) && squash(c) === squash(n.content));
+      if (seen >= 0) { notesThere.splice(seen, 1); report.skipped.push("note: already in Lofty"); continue; }     // one copy in Lofty answers for one item only
       const a = await run("manage_leads", { action: "add_note", lead_id: id, fields: { content: n.content, isPin: false } }, true);
       if (a.dry || (a.res && !a.isError && a.body?.noteId !== undefined && a.body?.noteId !== null)) {
         report.applied.push("add_note");
@@ -252,7 +258,8 @@ export async function applyPlan({ plan, cfg, callTool, prior = false, dryRun = f
     // 4e. The reminders.
     for (const t of plan.tasks) {
       if (holdTasks) { report.blocked_or_failed.push("reminder: could not check Lofty for an earlier copy, so it was not written"); continue; }
-      if (tasksThere.some((x) => x.content.includes(t.tag) && squash(x.content) === squash(t.content) && sameInstant(x.endAt, t.endAt))) { report.skipped.push("reminder: already in Lofty"); continue; }
+      const seen = tasksThere.findIndex((x) => x.content.includes(t.tag) && squash(x.content) === squash(t.content) && sameInstant(x.endAt, t.endAt));
+      if (seen >= 0) { tasksThere.splice(seen, 1); report.skipped.push("reminder: already in Lofty"); continue; }  // two identical reminders need two copies
       const c = await run("manage_tasks", { action: "create", fields: { type: "Other", content: t.content, leadId: id, endAt: t.endAt, assignedRole: "Agent" } }, true);
       const taskId = c.body?.data?.id;
       if (c.dry || (c.res && !c.isError && taskId)) {

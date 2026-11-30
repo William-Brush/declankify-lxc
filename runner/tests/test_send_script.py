@@ -187,6 +187,34 @@ class ScriptSend(Base):
         (self.root / "reviews" / D.CLIENT / "push.log.jsonl").write_text(json.dumps({"memo_id": FULL, "result": "apply_failed"}) + "\n")
         self.assertTrue(r.prior_attempt(FULL, out))
 
+    def test_the_admin_report_says_script_and_ignores_an_earlier_model_attempts_usage(self):
+        import runs_report as RR
+        out = self.root / "derived" / D.CLIENT / FULL
+        (out / "usage.apply.json").write_text(json.dumps({"runs": [{"wall_s": 140.0, "totals": {"turns": 6, "output": 2400}, "calls": []}]}))
+        self.accept()
+        self.send()
+        r, _, _ = self.runner_w(lambda plan, prior, dry: applied_line(plan, confirmed=False))
+        r.push()
+        d = RR.Data(self.root, D.CLIENT)
+        line = next(x for x in RR.runs(d, 20).splitlines() if x.startswith(FULL))
+        self.assertNotIn("140s", line)
+        self.assertIn("s*", line)
+        text = RR.memo(d, FULL)
+        self.assertIn("SEND by the script, no model", text)
+        self.assertIn("not yet seen on read-back", text)
+        self.assertNotIn("APPLY run", text)
+
+    def test_the_sent_history_shows_an_unconfirmed_item_in_words(self):
+        import web as W
+        self.accept()
+        self.send()
+        r, _, _ = self.runner_w(lambda plan, prior, dry: applied_line(plan, confirmed=False))
+        r.push()
+        from zoneinfo import ZoneInfo
+        day = self.store.load_memo(FULL).done_at.astimezone(ZoneInfo(self.store.tz)).date()
+        page = W.render_page(self.store, day=day, today=day)
+        self.assertIn("not yet seen there when read back", page)
+
     def test_clean_calls_keeps_only_the_known_shape(self):
         got = RM.Runner.clean_calls([{"tool": "manage_leads", "args": {"action": "add_note"}, "isError": 0, "text": "x" * 900, "confirmed": False, "evil": 1},
                                      {"tool": 5, "args": {}}, "junk", {"tool": "search_leads", "args": {}, "read_contact": {"phones": [1], "emails": []}}])

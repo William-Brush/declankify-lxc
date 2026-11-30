@@ -208,7 +208,22 @@ test("contact mode off (the old rule): written only when he has none", async () 
   assert.ok(out.report.skipped.some((x) => x.startsWith("phone: he already has one")));
 });
 
-test("mailing address only when he has none; a property is added (same address updates it)", async () => {
+test("two identical reminders, one already in Lofty: the other is still written", async () => {
+  const t1 = task("Call him", "2026-12-01T09:00:00-08:00", "222222");
+  const f = fakeLofty({ tasks: [{ content: t1.content, endAt: t1.endAt }] });
+  const out = await applyPlan({ plan: plan({ tasks: [t1, { ...t1 }] }), cfg: cfg(), callTool: f.callTool, prior: true });
+  assert.equal(writes(f.st).length, 1);
+  assert.equal(out.report.skipped.filter((x) => x === "reminder: already in Lofty").length, 1);
+});
+
+test("a property whose address he already has is left as it is (updating one is not confirmed)", async () => {
+  const f = fakeLofty({ props: [{ streetAddress: "12 Oak Lane", mailAddress: false }] });
+  const out = await applyPlan({ plan: plan({ properties: [{ address: "12 oak lane", fields: { streetAddress: "12 oak lane", bedrooms: 4 } }] }), cfg: cfg(), callTool: f.callTool });
+  assert.equal(writes(f.st).length, 0);
+  assert.ok(out.report.skipped[0].includes("left as it is"));
+});
+
+test("mailing address only when he has none; a new property address is added", async () => {
   let f = fakeLofty({ props: [{ streetAddress: "1234 Test ave", mailAddress: true }] });
   let out = await applyPlan({ plan: plan({ mailing_address: "9 New St", properties: [{ address: "12 Oak Lane", fields: { streetAddress: "12 Oak Lane", bedrooms: 3 } }] }), cfg: cfg(), callTool: f.callTool });
   assert.deepEqual(writes(f.st).map((x) => x.args.fields.streetAddress), ["12 Oak Lane"]);

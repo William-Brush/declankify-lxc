@@ -751,6 +751,8 @@ def render_history_item(row: R.Row) -> str:
         out.append(f'<p class="item-sub">{esc(v["sub"])}</p>')
     if row.lofty == "failed":
         out.append(f'<p class="hitem-flag">{icon("warn")}Didn’t save to Lofty</p>')
+    elif row.lofty == "unconfirmed":      # D17: the writer sent it and Lofty said ok, but reading it back by id did not show it (yet)
+        out.append(f'<p class="hitem-flag hitem-flag--soft">{icon("info")}Sent to Lofty, not yet seen there when read back. Check it in Lofty.</p>')
     out.append("</li>")
     return "".join(out)
 

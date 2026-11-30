@@ -303,9 +303,9 @@ class E2E(unittest.TestCase):
         store.send(by="test")
         self.run_cli(cfg, "--push")
         again = [c for c in self.lofty_calls() if c["tool"].startswith("manage_")][4:]
-        # the note and both tasks are found in Lofty by their tag and text and are not written again; the property is sent again, which Lofty
-        # merges into the same address (it updates that property, it does not add a second one)
-        self.assertEqual([(c["tool"], c["arguments"]["action"]) for c in again], [("manage_leads", "update_property")])
+        # the note and both tasks are found in Lofty by their tag and text and are not written again; the property's address is already his,
+        # so it is left as it is (what Lofty does with a known address is not confirmed)
+        self.assertEqual(again, [])
         self.assertEqual(self.state()["phase"], "applied")
 
     def reviewed_and_sent(self, cfg, before_send=None):
