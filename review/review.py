@@ -68,11 +68,11 @@ SAMPLE_LINE = "Sample data, made up for testing. Nothing here came from Lofty."
 DEFAULT_TZ = "America/Los_Angeles"
 DEFAULT_REMINDER_TIME = "09:00"
 LOFTY_WORDS = {"sent": "in Lofty", "failed": "REFUSED OR FAILED", "not_sent": "not in Lofty", "already": "in Lofty (earlier run)",
-               "partial": "PART IN LOFTY"}
+               "partial": "PART IN LOFTY", "unconfirmed": "sent to Lofty, not yet seen there when read back"}
 # A buy-side property has no record of its own: it goes inside the note, so its words say that.
 LOFTY_WORDS_VIA_NOTE = {"sent": "in Lofty, inside the note", "failed": "REFUSED OR FAILED (it goes inside the note)",
                         "not_sent": "not in Lofty (goes inside the note)", "already": "in Lofty, inside the note (earlier run)",
-                        "partial": "PART IN LOFTY"}
+                        "partial": "PART IN LOFTY", "unconfirmed": "sent inside the note, not yet seen in Lofty when read back"}
 
 
 class ReviewError(Exception):
@@ -136,7 +136,7 @@ class Row:
             return "earlier mark ignored: the memo was run again and this row changed"
         if self.mark is None:
             return f"look again: it still says {self.recheck!r}" if self.recheck else "-"
-        in_lofty = self.lofty in ("sent", "already")
+        in_lofty = self.lofty in ("sent", "already", "unconfirmed")
         held = self.phase == "held"
         if self.mark == "accept":
             return "accepted" if in_lofty else ("accepted; goes to Lofty when Send is pressed" if held else "accept recorded")
@@ -250,7 +250,9 @@ class _Calls:
 def _status(matched: list[dict], already: bool) -> tuple[str, str | None]:
     if matched:
         last = matched[-1]
-        return ("failed", str(last.get("text") or "")[:220]) if last.get("isError") else ("sent", None)
+        if last.get("isError"):
+            return "failed", str(last.get("text") or "")[:220]
+        return ("unconfirmed" if last.get("confirmed") is False else "sent"), None     # D17: the writer read it back by id and did not see it
     return ("already" if already else "not_sent"), None
 
 

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -46,6 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "review"))   # /opt/declankify/review beside /opt/declankify/runner
 import payload as P  # noqa: E402
+import compose as C  # noqa: E402
 import usage as U  # noqa: E402
 import piparse as PP  # noqa: E402
 try:
@@ -84,6 +86,11 @@ DEFAULTS = {
     "lead_lookup": True,           # before a memo is held, ask Lofty (read-only, no model: lead-lookup.mjs, D13) whether the lead's name matches one lead; false = off
     "lookup_command": "/opt/declankify/lookup-batch.sh",
     "lookup_timeout_s": 15,
+    # D17: who writes to Lofty at Send. "model": a Pi run with the Lofty tools (lofty-mapping.md). "script": lofty-apply.mjs writes the composed
+    # plan (runner/compose.py) with no model, every call through the guard's own decide(). Set per client; switching back is this one line.
+    "apply_engine": "model",
+    "apply_command": "/opt/declankify/apply-batch.sh",
+    "apply_timeout_s": 90,
     # Contact mode (decision 2026-11-29, docs/contact-mode-plan.md): a new phone number or email the client accepted REPLACES the lead's (or is
     # ADDED, the client's choice in the Edit sheet). Off by default: the apply run then sees no choice, the guard gets no contact section, and the
     # old rule (never overwrite, note only) is what happens. Turn on only after the queue is drained and the live test (see the plan's rollout).
@@ -165,7 +172,7 @@ def read_json(path: Path):
 
 
 class Runner:
-    def __init__(self, client: str, cfg: dict, data_dir: Path, home_dir: Path, agent=None, log=print, lookup=None):
+    def __init__(self, client: str, cfg: dict, data_dir: Path, home_dir: Path, agent=None, log=print, lookup=None, writer=None):
         self.client, self.cfg = client, {**DEFAULTS, **cfg}
         self.data_dir, self.home_dir = data_dir, home_dir
         self.bucket = data_dir / "buckets" / client / "memos"
@@ -178,6 +185,8 @@ class Runner:
         self.run_name: str | None = None                        # the container name for the next agent run (set by extract and apply)
         self.timed_out = False                                  # set by run_agent when the last run exceeded its time limit
         self.lookup = lookup or self.run_lookup
+        self.writer = writer or self.run_writer
+        self.writer_lookup: dict | None = None                  # the name check made by the last script Send's own name search (D17)
         self.log = log
 
     # ---- running the agent container -------------------------------------------------------------
@@ -217,10 +226,13 @@ class Runner:
         """Under the runner lock, remove agent containers of THIS client that an earlier runner left behind (killed by systemd, say): an orphan
         could keep writing to Lofty. Only names this runner makes are touched. Never raises."""
         try:
-            p = subprocess.run(["docker", "ps", "-a", "--filter", f"name=^declankify-agent-{self.client}_", "--format", "{{.Names}}"],
-                               capture_output=True, text=True, timeout=30, check=False)
-            mine = re.compile(rf"declankify-agent-{re.escape(self.client)}_[A-Za-z0-9_-]+-(extract|apply)")
-            for name in (p.stdout or "").split():
+            names = []
+            for prefix in (f"declankify-agent-{self.client}_", f"declankify-apply-{self.client}_"):      # the model runs and the no-model writer (D17)
+                p = subprocess.run(["docker", "ps", "-a", "--filter", f"name=^{prefix}", "--format", "{{.Names}}"],
+                                   capture_output=True, text=True, timeout=30, check=False)
+                names += (p.stdout or "").split()
+            mine = re.compile(rf"declankify-agent-{re.escape(self.client)}_[A-Za-z0-9_-]+-(extract|apply)|declankify-apply-{re.escape(self.client)}_[A-Za-z0-9_-]+")
+            for name in names:
                 if mine.fullmatch(name):
                     subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30, check=False)
                     self.log(f"{self.client}: removed a leftover agent container {name}")
@@ -259,6 +271,24 @@ class Runner:
             except (OSError, subprocess.SubprocessError):
                 pass
             return 124, "", f"lookup exceeded {self.cfg['lookup_timeout_s']} s"
+        except OSError as exc:
+            return 127, "", str(exc)
+
+    def run_writer(self, memo_id: str, plan_sha: str, prior: bool, dry_run: bool = False) -> tuple[int, str, str]:
+        """lofty-apply.mjs in the agent container (apply-batch.sh): the Send without a model (D17). Bounded in time; on a timeout its container
+        is removed by name, so nothing can keep writing after the memo shows as failed."""
+        flags = (["--prior"] if prior else []) + (["--dry-run"] if dry_run else [])
+        try:
+            p = subprocess.run([self.cfg["apply_command"], self.client, memo_id, plan_sha, *flags], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, timeout=self.cfg["apply_timeout_s"])
+            return p.returncode, p.stdout, p.stderr
+        except subprocess.TimeoutExpired:
+            try:
+                subprocess.run(["docker", "rm", "-f", f"declankify-apply-{self.client}_{memo_id}"], capture_output=True, timeout=20, check=False)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            self.timed_out = True
+            return 124, "", f"the writer exceeded {self.cfg['apply_timeout_s']} s; its container was removed"
         except OSError as exc:
             return 127, "", str(exc)
 
@@ -499,9 +529,136 @@ class Runner:
         write_json(path, guard)
         os.chmod(path, 0o644)
 
+    @property
+    def script_engine(self) -> bool:
+        return self.cfg.get("apply_engine") == "script"           # only that exact word; anything else keeps the model path
+
+    def prior_attempt(self, memo_id: str, out: Path) -> bool:
+        """Did this memo ever reach an apply step that could have written? Then Lofty may already hold some of it, and the writer reads the lead's
+        notes and tasks first. `--retry` removes only state.json, so these survive it. (A model run killed before it saved applied.json leaves no
+        trace here; that case was the same before D17, and a re-send then relies on the per-item tags only if Lofty is read: see the plan.)"""
+        if (out / "apply-plan.json").exists() or (self.reviews / "sent" / f"{memo_id}.json").exists():
+            return True
+        calls = read_json(out / "applied.json")
+        if isinstance(calls, list) and any(isinstance(c, dict) and c.get("tool") in WRITE_TOOLS for c in calls):
+            return True                       # a model run that tried a write
+        try:
+            for line in (self.reviews / "push.log.jsonl").read_text(encoding="utf-8").splitlines():
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("memo_id") == memo_id and e.get("result") in ("applied", "apply_failed", "runner_error"):
+                    return True
+        except OSError:
+            pass
+        return False
+
+    @staticmethod
+    def clean_calls(raw) -> list[dict]:
+        """The writer's calls, kept only in the shape applied.json has always had; anything else is dropped (never repaired)."""
+        out = []
+        for c in raw if isinstance(raw, list) else []:
+            if not isinstance(c, dict) or not isinstance(c.get("tool"), str) or not isinstance(c.get("args"), dict):
+                continue
+            rec = {"tool": c["tool"], "args": c["args"], "isError": bool(c.get("isError")), "text": str(c.get("text") or "")[:600]}
+            rc = c.get("read_contact")
+            if isinstance(rc, dict) and all(isinstance(rc.get(k), list) and all(isinstance(x, str) for x in rc[k]) for k in ("phones", "emails")):
+                rec["read_contact"] = {"phones": list(rc["phones"]), "emails": list(rc["emails"])}
+            if isinstance(c.get("confirmed"), bool):
+                rec["confirmed"] = c["confirmed"]
+            if c.get("dry_run") is True:
+                rec["dry_run"] = True
+            out.append(rec)
+        return out
+
+    def write_plan(self, memo_id: str, out: Path, payload: dict) -> str:
+        """compose.py's plan for this Send -> derived/<memo>/apply-plan.json; returns its sha256, which the writer checks before it runs."""
+        raw = json.dumps(C.compose(payload, memo_id, self.contact_on), ensure_ascii=False, indent=1).encode("utf-8")
+        (out / "apply-plan.json").write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
+
+    def run_script(self, memo_id: str, out: Path, payload: dict, chosen_lead_id: str | None, dry_run: bool = False) -> tuple[int, dict | None, str, float]:
+        self.write_guard(payload.get("lead"), chosen_lead_id, memo_id)
+        prior = self.prior_attempt(memo_id, out)
+        sha = self.write_plan(memo_id, out, payload)
+        t0 = time.monotonic()
+        self.timed_out = False
+        rc, stdout, stderr = self.writer(memo_id, sha, prior, dry_run) if dry_run else self.writer(memo_id, sha, prior)
+        res = None
+        lines = [ln for ln in (stdout or "").strip().splitlines() if ln.strip()]
+        try:
+            res = json.loads(lines[-1]) if lines else None
+        except ValueError:
+            res = None
+        return rc, (res if isinstance(res, dict) else None), stderr or "", time.monotonic() - t0
+
+    def apply_script(self, memo_id: str, out: Path, ctx: P.Context, payload: dict, chosen_lead_id: str | None = None) -> str:
+        """The Send without a model (D17): the same files, states and digest as the model path, written from the writer's one line."""
+        self.set_state(out, phase="applying", reason=None)
+        self.writer_lookup = None
+        rc, res, stderr, wall = self.run_script(memo_id, out, payload, chosen_lead_id)
+        calls = self.clean_calls((res or {}).get("calls"))
+        write_json(out / "applied.json", calls)
+        report = (res or {}).get("report")
+        if isinstance(report, dict):
+            write_json(out / "apply-report.json", report)
+        result = (res or {}).get("result")
+        writes = [c for c in calls if c["tool"] in WRITE_TOOLS and not c.get("dry_run")]
+        ok = [c for c in writes if not c["isError"]]
+        failed = rc != 0 or result not in ("applied", "partial", "nothing_applied", "already_applied", "no_lead")
+        phase = "apply_failed" if failed else "applied"
+        already = result == "already_applied" and not writes
+        if result == "no_lead" and isinstance((res or {}).get("lookup"), dict):
+            lead = payload.get("lead") or {}
+            self.writer_lookup = self.clean_lookup({**res["lookup"], "searched": {"firstname": lead.get("firstname") or "", "lastname": lead.get("lastname") or ""}})
+        why = "; ".join(str(x) for x in ((report or {}).get("blocked_or_failed") or [])[:3])[:300]
+        self.set_state(out, phase=phase, writes_ok=len(ok), writes_failed=len(writes) - len(ok), already_applied=already,
+                       unconfirmed=sum(1 for c in ok if c.get("confirmed") is False), lead_found=result not in ("no_lead", None) and not failed,
+                       apply_engine="script", apply_seconds=round(wall, 1),
+                       error=((f"the writer timed out: check the lead in Lofty before sending again ({stderr.strip()[-200:]})" if self.timed_out
+                               else f"the writer failed (exit {rc}, {result or 'no result'}): {why or stderr.strip()[-300:]}") if failed else None))
+        if ok:
+            self.log_lead(memo_id, report, ok)
+        summary = f"{len(ok)} change(s) sent to Lofty, {len(writes) - len(ok)} blocked or failed"
+        if already:
+            summary = "already applied earlier: nothing was written this run"
+        self.write_digest(out, ctx, payload, calls, summary if not failed else "apply failed: " + summary, already=already)
+        return phase
+
+    def dry_send(self, memo_id: str) -> str:
+        """`--dry-send MEMO_ID`: what a script Send of this held memo WOULD write, against the live Lofty, with no write (reads and guard checks
+        only). Changes no state; the plan and guard files it writes are rewritten by any real Send. The runner lock is held by the caller."""
+        out = self.derived / memo_id
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{7,63}", memo_id or ""):
+            return f"{memo_id}: not a memo id"
+        if (read_json(out / "state.json") or {}).get("phase") != "held" or RV is None:
+            return f"{memo_id}: not held"
+        mv = self.store.load_memo(memo_id)
+        meta = read_json(self.bucket / memo_id / "meta.json") or {}
+        ctx = P.context_for(memo_id, meta, self.cfg["timezone"], self.cfg["default_reminder_time"])
+        try:
+            final = P.revalidate(self.store.final_payload(mv), ctx, self.contact_on).payload
+        except P.PayloadError as exc:
+            return f"{memo_id}: cannot be sent: {exc}"
+        pick = getattr(mv, "lead_pick", None) if not self.allowed_ids() else None
+        rc, res, stderr, wall = self.run_script(memo_id, out, final, str(pick["id"]) if pick else None, dry_run=True)
+        if not res:
+            return f"{memo_id}: the writer gave no answer (exit {rc}): {stderr.strip()[-200:]}"
+        lines = [f"{memo_id}: dry run, nothing written ({wall:.1f} s): {res.get('result')}"]
+        for c in self.clean_calls(res.get("calls")):
+            a = c["args"]
+            lines.append(f"  {'REFUSED ' if c['isError'] else ''}{c['tool']}{('.' + a['action']) if a.get('action') else ''} "
+                         f"{'(would write)' if c.get('dry_run') else ''} {c['text'][:120] if c['isError'] else ''}".rstrip())
+        lines += [f"  skipped: {x}" for x in ((res.get("report") or {}).get("skipped") or [])]
+        lines += [f"  problem: {x}" for x in ((res.get("report") or {}).get("blocked_or_failed") or [])]
+        return "\n".join(lines)
+
     def apply(self, memo_id: str, out: Path, ctx: P.Context, payload: dict, chosen_lead_id: str | None = None) -> str:
         if chosen_lead_id is not None and not re.fullmatch(r"[0-9]{1,16}", str(chosen_lead_id)):
             raise ValueError("chosen lead id is not a lead id")        # never reaches the guard file or the prompt; checked before the phase changes
+        if self.script_engine:
+            return self.apply_script(memo_id, out, ctx, payload, chosen_lead_id)
         self.set_state(out, phase="applying", reason=None)       # the held-time "waiting for review" text must not outlive the hold (it hid the real error of a failed run)
         self.write_guard(payload.get("lead"), chosen_lead_id, memo_id)
         srv = self.cfg["mcp_server"]
@@ -591,7 +748,7 @@ class Runner:
             if not calls or not by_kind[kind]:
                 return "already in Lofty (earlier run)" if already else "not sent"
             c = by_kind[kind].pop(0)
-            return "BLOCKED/FAILED" if c["isError"] else "sent"
+            return "BLOCKED/FAILED" if c["isError"] else ("sent (not yet seen in Lofty when read back)" if c.get("confirmed") is False else "sent")
 
         def note_state() -> str:
             """Buy-side lines are folded into the memo note, so their row follows what happened to that note (peek, no pop)."""
@@ -746,7 +903,7 @@ class Runner:
             pick = getattr(mv, "lead_pick", None)
             if pick:
                 chosen = str(pick["id"])       # the client chose one of several same-named leads; the guard still checks it live
-            elif self.cfg.get("lead_lookup"):
+            elif self.cfg.get("lead_lookup") and not self.script_engine:      # the script's own name search answers this (D17)
                 early = self.preflight(memo_id, out, ctx, final, f)
                 if early:
                     return early
@@ -754,18 +911,26 @@ class Runner:
         after = read_json(out / "state.json") or {}
         # The run read the lead by id and Lofty answered: the lead WAS found, so "nothing written" can be a real finish (contact mode: the lead
         # already holds the number the memo gave). Only a run that never reached the lead is sent back to the queue as a name problem.
-        lead_found = any(c.get("read_contact") for c in (read_json(out / "applied.json") or []) if isinstance(c, dict))
+        lead_found = any(c.get("read_contact") for c in (read_json(out / "applied.json") or []) if isinstance(c, dict)) or bool(after.get("lead_found"))
         if phase == "applied" and not after.get("already_applied") and not after.get("writes_ok") and not (lead_found and not after.get("writes_failed")):
             if not after.get("writes_failed") or self.only_unconfirmed_lead_refusals(out):
                 # The agent ran and wrote nothing (typically: no single lead matches the name). That is NOT "sent": the memo goes
                 # back to the queue so the name can be fixed and sent again. Nothing was written, so sending again is safe.
-                msg = nothing_message(final)
+                msg, plain = nothing_message(final), MSG_NOTHING
                 if chosen:                     # the chosen lead was not in Lofty's live answer: the old candidates are stale, so look again (this voids the pick)
                     msg = pick_message()
-                    self.lookup_lead(memo_id, out, final=True)
+                    if self.script_engine and self.writer_lookup and self.cfg.get("lead_lookup"):
+                        write_json(out / "lead-check.json", {**self.writer_lookup, "checked_at": now_iso()})
+                    else:
+                        self.lookup_lead(memo_id, out, final=True)
+                elif self.script_engine and self.writer_lookup and self.cfg.get("lead_lookup"):
+                    # the writer's own name search, classified like the name check: the card shows the leads to choose from (what preflight did)
+                    write_json(out / "lead-check.json", {**self.writer_lookup, "checked_at": now_iso()})
+                    if self.writer_lookup["status"] == "several":
+                        msg, plain = several_message(final, self.writer_lookup), MSG_SEVERAL
                 self.set_state(out, phase="held", push_error=msg, reason="waiting for review (the last Send wrote nothing)")
                 self.write_digest(out, ctx, read_json(out / "payload.json"), [], "waiting for review: the last Send wrote nothing")
-                self.finish_request(memo_id, f, "returned", MSG_NOTHING)       # push.log keeps no client words; the named text is in state.json
+                self.finish_request(memo_id, f, "returned", plain)       # push.log keeps no client words; the named text is in state.json
                 return "returned"
             self.set_state(out, phase="apply_failed", push_error=None, error=MSG_REFUSED)   # every write was refused: needs a person
             phase = "apply_failed"
@@ -856,6 +1021,7 @@ def main(argv=None) -> int:
     ap.add_argument("--approve", metavar="MEMO_ID", help="developer override: apply a held memo as extracted, skipping review")
     ap.add_argument("--retry", metavar="MEMO_ID")
     ap.add_argument("--lookup", metavar="MEMO_ID", help="run the Lofty name check again for a held memo (decision D13); it checks the name extraction heard (payload.json), not a name fixed on the page")
+    ap.add_argument("--dry-send", metavar="MEMO_ID", help="D17: what a script Send of this held memo would write, against the live Lofty, writing nothing")
     ap.add_argument("--memo", metavar="MEMO_ID", help="process only this memo")
     ap.add_argument("--include-backlog", action="store_true", help="also process memos received before the runner was first started")
     a = ap.parse_args(argv)
@@ -887,6 +1053,9 @@ def main(argv=None) -> int:
             return 0
         if a.lookup:
             print(r.relookup(a.lookup))
+            return 0
+        if a.dry_send:
+            print(r.dry_send(a.dry_send))
             return 0
         if a.push:
             r.sweep_containers()
