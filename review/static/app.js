@@ -252,7 +252,7 @@
     const dir = what === 'accept' ? 'accept' : what === 'remove' ? 'cancel' : null;
     const recheck = row && row.querySelector('.item-flag');
 
-    if (what === 'fix') closeSheet({ keepForm: true });
+    if (what === 'fix' || what === 'to_reminder') closeSheet({ keepForm: true });
     if (dir && row && !opts.alreadyFlown) await flyOff(row, dir);
     if (dir && rowId) pending.set(rowId, dir);
     const slow = setTimeout(() => toast({ kind: 'info', msg: 'Still sending… the connection is slow.', ms: TIMEOUT }), SLOW);
@@ -277,6 +277,8 @@
         toast({ kind: 'edit', msg: flagged ? `Name fixed. ${flagged} item${flagged === 1 ? '' : 's'} still say${flagged === 1 ? 's' : ''} the old name.` : 'Name fixed.', undo, ms: 6500 });
       } else if (what === 'fix' && isPick) toast({ kind: 'accept', msg: 'Lead chosen. That one is used when you send.', undo });
       else if (what === 'fix') toast({ kind: 'edit', msg: 'Edit saved. Your version will be sent.', undo });
+      else if (what === 'to_note') toast({ kind: 'edit', msg: 'It will go into the note instead.', undo });
+      else if (what === 'to_reminder') toast({ kind: 'edit', msg: 'It will be sent as a reminder instead.', undo });
       else if (what === 'clear') toast({ kind: 'info', msg: 'Undone. Back to look at.', ms: 2200 });
     } catch (err) {
       clearTimeout(slow);

@@ -328,6 +328,7 @@ main > .banner--sample .i { width: 16px; height: 16px; margin-top: 0; }
 .item-state--change .state-pill { background: var(--edit-tint); color: var(--edit-ink); }
 .item-state--delete .state-pill { background: var(--cancel-tint); color: var(--cancel-ink); }
 .item-state--name   .state-pill { background: var(--edit-tint); color: var(--edit-ink); }
+.item-state--move   .state-pill { background: var(--surface-2); color: var(--ink); }
 .item.is-new .state-pill { animation: pop 380ms var(--ease-spring) both; }
 .item.is-new .state-pill .i path { stroke-dasharray: 26; animation: draw 360ms var(--ease-out) both 90ms; }
 .item.is-new .item-fg { animation: settle-in 320ms var(--ease-out) both; }
@@ -370,6 +371,23 @@ summary.btn::-webkit-details-marker { display: none; }
 .btn-link .i { width: 17px; height: 17px; }
 details[open] > summary.btn--edit { background: var(--edit); color: #fff; }
 @media (prefers-color-scheme: dark) { details[open] > summary.btn--edit { color: #0B1430; } }
+
+/* D17: send as another kind (a quiet second line under the three actions) */
+.item-moves { display: flex; margin-top: 6px; }
+.item-moves > .act { flex: 1 1 auto; display: flex; flex-direction: column; }
+.item-moves > .act > .btn, .item-moves > .act > summary { width: 100%; }
+.btn--move { min-height: 44px; background: var(--surface-2); color: var(--ink-2); font-size: 15px; }
+@media (hover: hover) { .btn--move:hover { background: color-mix(in srgb, var(--surface-2) 85%, var(--ink-2)); } }
+
+/* D17: what Send will write, exactly */
+.plan { margin-top: 12px; border-radius: 14px; background: var(--surface-2); color: var(--ink); font-size: 15px; }
+.plan > summary { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px; cursor: pointer; list-style: none; font: 750 14px/1.2 var(--font-round); }
+.plan > summary::-webkit-details-marker { display: none; }
+.plan > summary .i { width: 17px; height: 17px; }
+.plan-sub { padding: 0 14px; color: var(--ink-2); font-size: 13px; }
+.plan-list { list-style: none; margin: 0; padding: 8px 14px 14px; display: grid; gap: 10px; }
+.plan-k { display: block; font: 800 12px/1.3 var(--font-round); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); }
+.plan-text { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 500 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 /* edit form: inline (no JS) and inside the sheet (JS) */
 .editform { display: grid; gap: 14px; padding: 14px 2px 4px; }
@@ -565,6 +583,7 @@ dialog.sheet.is-closing::backdrop { animation: fade-out 220ms var(--ease-in) bot
 .hitem { padding: 10px 12px; border-radius: 14px; background: var(--surface-2); }
 .hitem .item-text { margin-top: 6px; font-size: 16px; }
 .hitem-flag { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--cancel-ink); font-weight: 700; font-size: 14px; }
+.hitem-flag--soft { color: var(--ink-2); }
 .hitem-flag .i { width: 16px; height: 16px; }
 .hist-empty { padding: 18px 4px; color: var(--ink-2); font-size: 17px; }
 

@@ -59,6 +59,9 @@ class E2E(unittest.TestCase):
         ah = self.home / "pi" / f"agent-{self.client}"
         (ah / "extensions").mkdir(parents=True)
         shutil.copy(BUNDLE / "pi/client-template/extensions/lofty-guard.js", ah / "extensions")
+        for sub, f in (("lookup", "lead-lookup.mjs"), ("apply", "lofty-apply.mjs")):      # D17: the no-model writer and what it imports
+            (ah / sub).mkdir()
+            shutil.copy(BUNDLE / "pi/client-template" / sub / f, ah / sub)
         shutil.copytree(BUNDLE / "pi/client-template/skills/memo-to-lead", ah / "skills/memo-to-lead")
         (self.root / "pihome/.pi").mkdir(parents=True)
         os.symlink(ah, self.root / "pihome/.pi/agent")
@@ -264,6 +267,46 @@ class E2E(unittest.TestCase):
         self.assertEqual(len(list((self.data / "reviews" / self.client / "outbox").glob("*.json"))), 0)
         self.assertTrue((self.data / "reviews" / self.client / "sent" / f"{MEMO_ID}.json").exists())
         self.assertEqual(len([c for c in self.lofty_calls() if c["tool"].startswith("manage_")]), 3)   # the guard still stood between the model and Lofty
+
+    def test_script_send_the_real_writer_writes_the_composed_plan_through_the_guard(self):
+        """D17 end to end: extraction on real Pi, the client's review, Send, and the REAL lofty-apply.mjs against the mock Lofty: no apply model
+        run, the composed words reach Lofty, every write went through the guard, each is read back by id, and the page shows them in Lofty."""
+        self.start_mocks([{"text": json.dumps(EXTRACT_OK)}])            # one model turn: the extraction only
+        cfg = self.config(apply_engine="script", apply_command=str(HERE / "apply_local.py"), allowed_lead_ids=[], lead_lookup=False)
+        self.run_cli(cfg, "--init")
+        time.sleep(1.1)
+        self.add_memo()
+        self.run_cli(cfg)
+        import review as RV
+        import compose as C
+        store = RV.Store(self.client, self.data, self.home)
+        for r in store.load_memo(MEMO_ID).rows:
+            store.add_mark(r.id, "accept")
+        self.assertEqual(store.send(by="test")["queued"], [MEMO_ID])
+        self.assertEqual(self.run_cli(cfg, "--push"), 0)
+        st = self.state()
+        self.assertEqual((st["phase"], st["apply_engine"], st["writes_failed"], st["unconfirmed"]), ("applied", "script", 0, 0), st)
+        self.assertEqual(len(self.requests()), 1)                        # the model was asked once: extraction. Send used no model.
+        plan = json.loads(self.out("apply-plan.json").read_text())
+        writes = [c for c in self.lofty_calls() if c["tool"].startswith("manage_")]
+        self.assertEqual([(c["tool"], c["arguments"]["action"]) for c in writes],
+                         [("manage_leads", "update_property"), ("manage_leads", "add_note"), ("manage_tasks", "create"), ("manage_tasks", "create")])
+        self.assertEqual(writes[1]["arguments"]["fields"]["content"], plan["notes"][0]["content"])
+        self.assertEqual([w["arguments"]["fields"]["content"] for w in writes[2:]], [x["content"] for x in plan["tasks"]])
+        self.assertTrue(all(w["arguments"].get("lead_id", w["arguments"].get("ids", [None])[0] if w["arguments"].get("ids") else w["arguments"]["fields"].get("leadId")) == "100001" for w in writes))
+        final = json.loads(self.out("payload.apply.json").read_text())
+        self.assertEqual(plan, json.loads(json.dumps(C.compose(final, MEMO_ID, False))))
+        rows = store.load_memo(MEMO_ID).rows
+        self.assertTrue(all(r.lofty == "sent" for r in rows if r.kind != "lead"), [(r.kind, r.lofty) for r in rows])
+        # Send again (the request is gone, so put one back by hand as a re-send would): nothing of this memo is written twice
+        R.write_json(self.out("state.json"), {**st, "phase": "held"})
+        store.send(by="test")
+        self.run_cli(cfg, "--push")
+        again = [c for c in self.lofty_calls() if c["tool"].startswith("manage_")][4:]
+        # the note and both tasks are found in Lofty by their tag and text and are not written again; the property's address is already his,
+        # so it is left as it is (what Lofty does with a known address is not confirmed)
+        self.assertEqual(again, [])
+        self.assertEqual(self.state()["phase"], "applied")
 
     def reviewed_and_sent(self, cfg, before_send=None):
         """Hold, accept every item, Send: the state a memo is in when the runner is asked to push it. `before_send(store)` may add marks first."""

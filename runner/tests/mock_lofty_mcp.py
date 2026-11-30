@@ -28,6 +28,7 @@ LEADS = {
 }
 
 
+TASKS: dict[str, list[dict]] = {}      # lead id -> tasks created (manage_tasks create), in Lofty's shapes (D17)
 NOTES: dict[str, list[str]] = {}      # lead id -> the contents of the notes written to it (add_note), so a later read of the notes sees them
 
 
@@ -87,6 +88,42 @@ class H(BaseHTTPRequestHandler):
                 key = json.dumps(a.get("filters", {})).lower()
                 hits = [v for k, v in LEADS.items() if k in ids or (not ids and (v["lastName"].lower() in key or v["firstName"].lower() in key))]
                 return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"_metadata": {"collection": "leads", "limit": 25, "total": len(hits)}, "leads": hits}))})
+            if p["name"] == "search_lead_activities" and a.get("id"):
+                # one note by id: {"note": {...}} (seen on the test lead, 2026-11-30)
+                for lid, contents in NOTES.items():
+                    for n, c in enumerate(contents, 1):
+                        if str(202380000 + n) == str(a["id"]) or str(n) == str(a["id"]):
+                            return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"note": {"noteId": int(a["id"]), "content": c}}))})
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result("The Lofty API returned HTTP 404: not found", True)})
+            if p["name"] == "search_tasks" and a.get("id"):
+                for lid, ts in TASKS.items():
+                    for x in ts:
+                        if x["id"] == a["id"]:
+                            return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"data": dict(x, leadId=int(lid))}))})
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result("The Lofty API returned HTTP 404: not found", True)})
+            if p["name"] == "search_tasks":
+                items = TASKS.get(str(a.get("lead_id")), [])
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"total": len(items), "page": 0, "pageSize": len(items), "items": items}))})
+            if p["name"] == "manage_tasks" and a.get("action") == "create":
+                f = a.get("fields") or {}
+                with LOCK:
+                    x = {"id": f"{908836000 + sum(len(v) for v in TASKS.values())}-task", "type": "TASK", "content": f.get("content"), "endAt": f.get("endAt"),
+                         "finished": False, "assignedRole": f.get("assignedRole")}
+                    TASKS.setdefault(str(f.get("leadId")), []).append(x)
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"data": {"id": x["id"], "type": "TASK", "message": "Calendar created successfully"}}))})
+            if p["name"] == "manage_leads" and a.get("action") == "update_property":
+                # every call ADDS a property, even for an address the lead already has, and a mailing address takes the flag from the old one
+                # (probed on the test lead, 2026-11-30)
+                for i in a.get("ids", []):
+                    lead = LEADS.get(str(i))
+                    if lead is not None:
+                        props = lead.setdefault("leadPropertyList", [])
+                        f = dict(a.get("fields") or {})
+                        if f.get("mailAddress") is True:
+                            for q in props:
+                                q["mailAddress"] = False
+                        props.append(dict(f, mailAddress=f.get("mailAddress") is True))
+                return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"results": [{"id": str(i), "ok": True, "data": {"leadId": int(i)}} for i in a.get("ids", [])]}))})
             if p["name"] == "search_lead_activities" and a.get("channel") == "note":
                 notes = [{"noteId": n, "content": c} for n, c in enumerate(NOTES.get(str(a.get("lead_id")), []), 1)]
                 return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"notes": notes}))})

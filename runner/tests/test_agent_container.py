@@ -128,14 +128,20 @@ class TheLeftoverSweep(unittest.TestCase):
         listing = "\n".join([f"declankify-agent-{D.CLIENT}_{MEMO}-apply", f"declankify-agent-{D.CLIENT}_{MEMO}-extract",
                              "declankify-agent-run-abc123", "declankify-agent-other_X123456789-apply", f"declankify-agent-{D.CLIENT}_bad name-apply"])
 
+        writers = "\n".join([f"declankify-apply-{D.CLIENT}_{MEMO}", "declankify-apply-other_X123456789", f"declankify-apply-{D.CLIENT}_bad!name"])
+
         def fake_run(args, **kw):
             calls.append(args)
-            return subprocess.CompletedProcess(args, 0, listing if args[1] == "ps" else "", "")
+            if args[1] != "ps":
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return subprocess.CompletedProcess(args, 0, writers if "apply" in args[4] else listing, "")
         with mock.patch.object(RM.subprocess, "run", side_effect=fake_run):
             runner().sweep_containers()
         self.assertIn(f"name=^declankify-agent-{D.CLIENT}_", calls[0])
-        removed = [c[3] for c in calls[1:]]
-        self.assertEqual(removed, [f"declankify-agent-{D.CLIENT}_{MEMO}-apply", f"declankify-agent-{D.CLIENT}_{MEMO}-extract"])
+        self.assertIn(f"name=^declankify-apply-{D.CLIENT}_", calls[1])       # the no-model writer's containers too (D17)
+        removed = [c[3] for c in calls[2:]]
+        self.assertEqual(removed, [f"declankify-agent-{D.CLIENT}_{MEMO}-apply", f"declankify-agent-{D.CLIENT}_{MEMO}-extract",
+                                   f"declankify-apply-{D.CLIENT}_{MEMO}"])
 
     def test_a_client_whose_name_starts_like_another_never_removes_the_others_live_container(self):
         """Found by the Opus code review: `rosse` must not match a container of `rosse-realty`, which may be applying right now."""

@@ -19,7 +19,11 @@ LEAD_KEYS = ("firstname", "lastname", "address", "phonenumber", "email")
 # Replace or add (contact mode): what to do with a phone number or an email the lead already has. Set only by the client on the review page
 # (the model's reply never carries them: `normalise` builds the lead from LEAD_KEYS alone). Absent means "not chosen"; the page always chooses.
 CONTACT_MODES = ("replace", "add")
-MODE_KEYS = (("phonenumber", "phone_mode"), ("email", "email_mode"))
+MODE_KEYS = (("phonenumber", "phone_mode"), ("email", "email_mode"), ("address", "address_mode"))
+# What each choice may be. A mailing address is one per lead: "replace" makes the new one his mailing address (Lofty adds it as a property with
+# the mailing flag and the old one stays as an ordinary property: probed on the test lead 2026-11-30); "keep" leaves his current one (D17).
+MODE_VALUES = {"phone_mode": CONTACT_MODES, "email_mode": CONTACT_MODES, "address_mode": ("replace", "keep")}
+MODE_NOUN = {"phonenumber": "phone number", "email": "email", "address": "address"}
 CONTACT_TAG = "[contact-change "     # the audit note's tag; deliberately not "[memo <id>]" so a note written before a failed update is not "already applied"
 PROPERTY_KEYS = ("agent_representation", "address", "bd", "bth", "sqft", "style", "value", "daysonmarket", "description")
 TOP_KEYS = ("lead", "properties", "notes", "reminders", "review_notes")
@@ -313,14 +317,14 @@ def revalidate(obj: dict, ctx: Context, contact: bool = False) -> Checked:
         raise PayloadError("the lead has no first name")
     for num, mode in MODE_KEYS:
         raw = _s(src.get(mode))
-        if raw is not None and raw.lower() not in CONTACT_MODES:
-            raise PayloadError(f"{mode} must be replace or add")
+        if raw is not None and raw.lower() not in MODE_VALUES[mode]:
+            raise PayloadError(f"{mode} must be {' or '.join(MODE_VALUES[mode])}")
         if lead[num] is None:
             continue                      # a choice with nothing to apply it to is dropped
         if raw is not None:
             lead[mode] = raw.lower()
         elif contact:
-            raise PayloadError(f"the {'phone number' if num == 'phonenumber' else 'email'} has no replace-or-add choice")
+            raise PayloadError(f"the {MODE_NOUN[num]} has no {'replace-or-keep' if mode == 'address_mode' else 'replace-or-add'} choice")
     for k in ("firstname", "lastname"):
         if lead[k] and len(lead[k]) > NAME_MAX:
             raise PayloadError(f"the {k} is longer than {NAME_MAX} characters, which is all Lofty keeps")
