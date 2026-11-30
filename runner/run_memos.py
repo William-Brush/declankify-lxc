@@ -71,9 +71,11 @@ WRITE_FIELDS = {
 DEFAULTS = {
     "timezone": "America/Los_Angeles",
     "default_reminder_time": "09:00",
-    "model": "local-vllm/Qwen3.8-27B-INT8",
+    "model": "portal/Inkling-2-Mini",  # through the api portal on the LAN (token tracking); D16, Will 2026-11-30
+    # Passed to Pi as --thinking. The portal provider in models.json has supportsReasoningEffort false, so no reasoning_effort is
+    # sent and Inkling thinks at its own default (0.9), as tested by Will. With the local-vllm provider these levels apply again.
     "extract_thinking": "medium",
-    "apply_thinking": "medium",  # pinned to medium for both runs (Will, 2026-11-27); change here or in the client config
+    "apply_thinking": "medium",
     "apply_mode": "hold",          # hold | auto | off. Default is the settled D5: nothing is sent until a human approves.
     "allowed_lead_ids": [],
     "agent_command": "/opt/declankify/agent-batch.sh",

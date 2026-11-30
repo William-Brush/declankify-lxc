@@ -1,17 +1,55 @@
 {
   "providers": {
+    "portal": {
+      "baseUrl": "http://192.168.1.108:7001/v1",
+      "api": "openai-completions",
+      "apiKey": "REPLACE-WITH-THE-KEY-ISSUED-FOR-THIS-AGENT",
+      "headers": {
+        "User-Agent": "declankify-runner/1.0",
+        "X-App": "declankify-REPLACE-WITH-CLIENT-SLUG"
+      },
+      "compat": {
+        "supportsReasoningEffort": false,
+        "thinkingFormat": "openai",
+        "supportsDeveloperRole": false
+      },
+      "models": [
+        {
+          "id": "Inkling-2-Mini",
+          "name": "Inkling 2 Mini (api portal)",
+          "reasoning": true,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 128000,
+          "maxTokens": 32768
+        }
+      ]
+    },
     "local-vllm": {
       "baseUrl": "http://192.168.1.154:8000/v1",
       "api": "openai-completions",
       "apiKey": "REPLACE-WITH-THE-KEY-ISSUED-FOR-THIS-AGENT",
-      "compat": { "supportsReasoningEffort": true, "thinkingFormat": "openai", "supportsDeveloperRole": false },
+      "compat": {
+        "supportsReasoningEffort": true,
+        "thinkingFormat": "openai",
+        "supportsDeveloperRole": false
+      },
       "models": [
         {
           "id": "Qwen3.8-27B-INT8",
           "name": "Qwen3.8 27B (local vLLM)",
           "reasoning": true,
-          "thinkingLevelMap": { "minimal": "low", "low": "low", "medium": "medium", "high": null, "xhigh": "xhigh" },
-          "input": ["text"],
+          "thinkingLevelMap": {
+            "minimal": "low",
+            "low": "low",
+            "medium": "medium",
+            "high": null,
+            "xhigh": "xhigh"
+          },
+          "input": [
+            "text"
+          ],
           "contextWindow": 262144,
           "maxTokens": 8192
         }

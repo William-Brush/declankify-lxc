@@ -1,7 +1,7 @@
 {
   "timezone": "America/Los_Angeles",
   "default_reminder_time": "09:00",
-  "model": "local-vllm/Qwen3.8-27B-INT8",
+  "model": "portal/Inkling-2-Mini",
   "extract_thinking": "medium",
   "apply_thinking": "medium",
   "apply_mode": "hold",
