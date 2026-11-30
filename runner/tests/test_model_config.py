@@ -44,6 +44,12 @@ class ModelConfig(unittest.TestCase):
         for name, p in TEMPLATE["providers"].items():
             self.assertIn("REPLACE", p["apiKey"].upper(), name)
 
+    def test_an_interactive_session_starts_on_the_portal_model(self):
+        """install-agent-home.sh sets Pi's startup model, so `pi --<client>` is logged by the portal too (D16)."""
+        sh = (BUNDLE / "install-agent-home.sh").read_text()
+        self.assertIn('s["defaultProvider"], s["defaultModel"] = "portal", "Inkling-2-Mini"', sh)
+        self.assertEqual(RM.DEFAULTS["model"], "portal/Inkling-2-Mini")
+
     def test_the_old_provider_stays_for_a_one_line_rollback(self):
         p, m = entry("local-vllm/Qwen3.8-27B-INT8")
         self.assertIsNotNone(m)
