@@ -159,9 +159,13 @@ KIND_LABEL = {"lead": "Contact", "property": "Property", "note": "Note", "remind
 
 
 CONTACT_WORDS = {("phonenumber", "replace"): "Replaces his phone number if he has one", ("phonenumber", "add"): "Added as another phone number",
-                 ("email", "replace"): "Replaces his email if he has one", ("email", "add"): "Added as another email"}
+                 ("email", "replace"): "Replaces his email if he has one", ("email", "add"): "Added as another email",
+                 ("address", "replace"): "Becomes his mailing address (his current one stays as a property)",
+                 ("address", "keep"): "Saved only if he has no mailing address yet"}
 CONTACT_CHOICES = {"phone_mode": ("If he already has a phone number", (("replace", "Replace it"), ("add", "Add as another number"))),
-                   "email_mode": ("If he already has an email", (("replace", "Replace it"), ("add", "Add as another email")))}
+                   "email_mode": ("If he already has an email", (("replace", "Replace it"), ("add", "Add as another email"))),
+                   "address_mode": ("If he already has a mailing address", (("replace", "Make this his mailing address (the old one stays as a property)"),
+                                                                            ("keep", "Keep his current one")))}
 
 
 def row_view(row: R.Row) -> dict:
@@ -172,8 +176,8 @@ def row_view(row: R.Row) -> dict:
         kv = [(lab, v[k]) for k, lab in (("phonenumber", "Phone"), ("email", "Email"), ("address", "Address")) if v.get(k)]
         body = "".join(f'<span class="kv"><span class="k">{lab}</span> {esc(str(val))}</span>' for lab, val in kv)
         # What will happen to a number or email he already has (decided by the client in the Edit sheet; default replace). Only while it can still change.
-        sub = " · ".join(CONTACT_WORDS[(k, v[m])] for k, m in (("phonenumber", "phone_mode"), ("email", "email_mode"))
-                         if v.get(k) and v.get(m) in R.P.CONTACT_MODES) if row.phase == "held" and row.contact else ""
+        sub = " · ".join(CONTACT_WORDS[(k, v[m])] for k, m in R.P.MODE_KEYS
+                         if v.get(k) and v.get(m) in R.P.MODE_VALUES[m]) if row.phase == "held" and row.contact else ""
         return {"meta": "", "html": body or "Contact details", "text": " · ".join(f"{lab} {val}" for lab, val in kv), "sub": sub, "quote": ""}
     if row.kind == "property":
         bits = []
@@ -213,6 +217,8 @@ def fix_fields(row: R.Row) -> list[tuple[str, str, str, str]]:
         if v.get("email_mode") and row.contact:
             fields.append(("email_mode", "select", CONTACT_CHOICES["email_mode"][0], v["email_mode"]))
         fields.append(("address", "text", "Address", v.get("address") or ""))
+        if v.get("address_mode") and row.contact:
+            fields.append(("address_mode", "select", CONTACT_CHOICES["address_mode"][0], v["address_mode"]))
         return fields
     fields = [("address", "text", "Address", v.get("address") or ""), ("description", "textarea", "What you said about it", v.get("description") or "")]
     for k, lab in (("bd", "Bedrooms"), ("bth", "Bathrooms"), ("sqft", "Square feet"), ("value", "Price")):
@@ -417,7 +423,7 @@ def render_plan(m: R.MemoView) -> str:
         if e:
             li.append(f'<li><span class="plan-k">{"Phone" if kind == "phone" else "Email"}</span> {esc(C.contact_words(kind, e))}</li>')
     if plan.get("mailing_address"):
-        li.append(f'<li><span class="plan-k">Mailing address</span> {esc(C.address_words(plan["mailing_address"]))}</li>')
+        li.append(f'<li><span class="plan-k">Mailing address</span> {esc(C.address_words(plan["mailing_address"], plan.get("address_mode")))}</li>')
     for pr in plan["properties"]:
         li.append(f'<li><span class="plan-k">Property</span> {esc(C.property_words(pr))}</li>')
     for n in plan["notes"]:

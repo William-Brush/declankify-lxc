@@ -59,7 +59,7 @@ MOVES = {"reminder": ("note",), "property": ("note",), "note": ("reminder",)}
 KINDS = ("lead", "property", "note", "reminder")
 # What the client may change on each kind of row (the payload's own field names).
 EDITABLE = {
-    "lead": ("address", "phonenumber", "email", "phone_mode", "email_mode"),   # the two modes: replace or add (contact mode), set only here
+    "lead": ("address", "phonenumber", "email", "phone_mode", "email_mode", "address_mode"),   # the modes (contact mode), set only here
     "property": ("address", "bd", "bth", "sqft", "style", "value", "description"),
     "note": ("notes",),
     "reminder": ("title", "message", "timedueby"),
@@ -279,7 +279,7 @@ def build_rows(memo_id: str, phase: str, payload: dict, calls: list[dict], alrea
         value = dict(details)
         for num, mode in P.MODE_KEYS:     # explicit on the row, default replace: so a mark made before this existed no longer matches (it goes stale)
             if details.get(num):
-                value[mode] = lead.get(mode) if lead.get(mode) in P.CONTACT_MODES else "replace"
+                value[mode] = lead.get(mode) if lead.get(mode) in P.MODE_VALUES[mode] else "replace"
         chosen = {m: lead[m] for _, m in P.MODE_KEYS if lead.get(m)}        # a chosen replace/add: a note alone is not the number written
         specs.append(dict(kind="lead", call="lead", value=value, via=None, words="", details={**details, **chosen},
                           summary="Lead details: " + ", ".join(f"{k} {v}" for k, v in details.items())))
@@ -582,7 +582,8 @@ class Store:
                         lead[k] = None if r.mark == "delete" else eff.get(k)
                 else:        # accepted (or left as it is): the choices on the row, default replace, are part of what is sent
                     for _, mode in P.MODE_KEYS:
-                        lead[mode] = eff.get(mode)
+                        if eff.get(mode) is not None or mode in lead:
+                            lead[mode] = eff.get(mode)
             elif r.kind == "property":
                 if r.mark == "delete":
                     drop_p.add(r.index)
@@ -890,10 +891,10 @@ def _coerce(key: str, value):
         if n is None:
             raise ReviewError(f"{key} must be a number")
         return n
-    if key in ("phone_mode", "email_mode"):
+    if key in ("phone_mode", "email_mode", "address_mode"):
         mode = str(value).strip().lower()
-        if mode not in P.CONTACT_MODES:
-            raise ReviewError("choose replace or add")
+        if mode not in P.MODE_VALUES[key]:
+            raise ReviewError("choose " + " or ".join(P.MODE_VALUES[key]))
         return mode
     if key == "bth":
         n = P._num(value, False)

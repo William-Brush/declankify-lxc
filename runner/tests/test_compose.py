@@ -82,6 +82,11 @@ class Compose(unittest.TestCase):
         self.assertEqual(on["contact"], {"phone": {"value": "503 555 0142", "mode": "add"}})
         self.assertEqual(off["contact"], {"phone": {"value": "503 555 0142", "mode": None}})
         self.assertEqual(on["mailing_address"], "1234 Test ave")
+        self.assertIsNone(on["address_mode"])                           # no choice made: the old rule (only if he has none)
+        both = C.compose(payload(lead=dict(lead, address_mode="replace")), MEMO, contact_mode=True)
+        self.assertEqual(both["address_mode"], "replace")
+        self.assertIsNone(C.compose(payload(lead=dict(lead, address_mode="replace")), MEMO, contact_mode=False)["address_mode"])
+        self.assertIn("stays on the lead as an ordinary property", C.address_words("9 New St", "replace"))
 
     def test_nothing_to_write(self):
         plan = C.compose(payload(), MEMO)

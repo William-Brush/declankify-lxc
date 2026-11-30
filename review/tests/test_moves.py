@@ -153,6 +153,39 @@ class Moves(unittest.TestCase):
         self.assertIn("Added to his properties as 12 Oak Lane", panel)
 
 
+class AddressChoice(unittest.TestCase):
+    """D17: replace or keep the mailing address (probed 2026-11-30: a new mailing address is added as a property with the flag, the old one stays)."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = D._fresh(Path(self.tmp.name))
+        (self.root / "clients").mkdir(exist_ok=True)
+        (self.root / "clients" / f"{D.CLIENT}.json").write_text(json.dumps({"contact_mode": True}))
+        D.write_memo(self.root, MEMO, "2026-11-30T17:00:00+00:00", {"phase": "held", "apply_mode": "hold", "updated_at": "2026-11-30T17:01:00+00:00"},
+                     D.payload(D.lead("Testerson", None, address="12345 South Avenue West", phonenumber="645-111-9945"), [], None,
+                               [D.reminder(DUE, "Tell Testerson about pickup", "remind me to tell him about pickup")]), [])
+        self.store = R.Store(D.CLIENT, self.root, self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_default_replace_shown_offered_and_sent_and_keep_can_be_chosen(self):
+        mv = self.store.load_memo(MEMO)
+        lead = next(r for r in mv.rows if r.kind == "lead")
+        self.assertEqual(lead.value["address_mode"], "replace")
+        self.assertEqual(mv.plan["address_mode"], "replace")
+        page = W.render_page(self.store, today=__import__("datetime").date(2026, 11, 30))
+        self.assertIn('name="f_address_mode"', page)
+        self.assertIn("Becomes his mailing address (his current one stays as a property)", page)
+        self.assertIn("stays on the lead as an ordinary property", page)
+        self.store.add_mark(lead.id, "change", {"address_mode": "keep"})
+        mv = self.store.load_memo(MEMO)
+        self.assertEqual(self.store.final_payload(mv)["lead"]["address_mode"], "keep")
+        self.assertEqual(mv.plan["address_mode"], "keep")
+        self.store.add_mark(lead.id, "clear")
+        with self.assertRaisesRegex(R.ReviewError, "replace or keep"):
+            self.store.add_mark(lead.id, "change", {"address_mode": "add"})
+
+
 class ReviewImage(unittest.TestCase):
     def test_the_page_imports_from_only_what_the_dockerfile_copies(self):
         """The review container has only the files Dockerfile.review copies. A module the page needs that is not copied must fail HERE."""

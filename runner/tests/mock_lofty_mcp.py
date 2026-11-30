@@ -112,17 +112,17 @@ class H(BaseHTTPRequestHandler):
                     TASKS.setdefault(str(f.get("leadId")), []).append(x)
                 return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"data": {"id": x["id"], "type": "TASK", "message": "Calendar created successfully"}}))})
             if p["name"] == "manage_leads" and a.get("action") == "update_property":
-                # a new address is added as another property; the same address updates it (seen on the test lead, 2026-11-30)
+                # every call ADDS a property, even for an address the lead already has, and a mailing address takes the flag from the old one
+                # (probed on the test lead, 2026-11-30)
                 for i in a.get("ids", []):
                     lead = LEADS.get(str(i))
                     if lead is not None:
                         props = lead.setdefault("leadPropertyList", [])
                         f = dict(a.get("fields") or {})
-                        same = [q for q in props if str(q.get("streetAddress", "")).lower() == str(f.get("streetAddress", "")).lower()]
-                        if same:
-                            same[0].update(f)
-                        else:
-                            props.append(dict(f, mailAddress=bool(f.get("mailAddress"))))
+                        if f.get("mailAddress") is True:
+                            for q in props:
+                                q["mailAddress"] = False
+                        props.append(dict(f, mailAddress=f.get("mailAddress") is True))
                 return self._send(200, {"jsonrpc": "2.0", "id": mid, "result": result(json.dumps({"results": [{"id": str(i), "ok": True, "data": {"leadId": int(i)}} for i in a.get("ids", [])]}))})
             if p["name"] == "search_lead_activities" and a.get("channel") == "note":
                 notes = [{"noteId": n, "content": c} for n, c in enumerate(NOTES.get(str(a.get("lead_id")), []), 1)]

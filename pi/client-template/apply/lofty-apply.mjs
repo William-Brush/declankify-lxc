@@ -64,12 +64,18 @@ export function checkPlan(plan, memoId) {
     if (!["phone", "email"].includes(k) || !str(e?.value) || ![null, "add", "replace"].includes(e.mode ?? null)) return "bad contact";
   }
   if (plan.mailing_address !== null && plan.mailing_address !== undefined && !str(plan.mailing_address)) return "bad address";
+  if (![null, undefined, "replace", "keep"].includes(plan.address_mode)) return "bad address choice";
   return null;
 }
 
 // ---- the run ----------------------------------------------------------------------------------------------------------------
 // callTool(name, args) -> the MCP tools/call result ({content, structuredContent, isError}); throws when the request itself fails.
-export async function applyPlan({ plan, cfg, callTool, prior = false, dryRun = false, now = () => Date.now() }) {
+// Lofty's reads lag a few seconds behind its writes (probed on the test lead, 2026-11-30: a read straight after update_property showed the old
+// record, the same read seconds later the new one). So a read-back that does not see an item yet waits and asks again before it says "not seen".
+export const READBACK_WAITS_MS = [2000, 4000];
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function applyPlan({ plan, cfg, callTool, prior = false, dryRun = false, now = () => Date.now(), sleep = pause, waits = READBACK_WAITS_MS }) {
   const t0 = now();
   const state = { writes: 0, pinned: null };
   const calls = [];
@@ -221,12 +227,17 @@ export async function applyPlan({ plan, cfg, callTool, prior = false, dryRun = f
       else failed(`manage_leads.update ${field}`, u.refused ? u : u.rec);
     }
 
-    // 4b. Mailing address: only when he has none (Lofty keeps it as the property with mailAddress: true).
+    // 4b. Mailing address. Lofty keeps it as the property flagged mailAddress: true. Writing one ADDS a property with the flag and the flag moves
+    // to it; the old one stays as an ordinary property, so nothing is lost. Writing an address he already has ADDS A DUPLICATE (both probed on
+    // the test lead, 2026-11-30), so an address that is already one of his properties is never written again.
     if (plan.mailing_address) {
-      if (props.some((p) => p && p.mailAddress === true)) report.skipped.push("mailing address: he already has one");
+      const hasMail = props.some((p) => p && p.mailAddress === true);
+      const known = props.some((p) => addrKey(p?.streetAddress) === addrKey(plan.mailing_address));
+      if (known) report.skipped.push(`mailing address: ${plan.mailing_address} is already one of his properties, so it was not written again (mark it as his mailing address in Lofty)`);
+      else if (hasMail && plan.address_mode !== "replace") report.skipped.push("mailing address: he already has one");
       else {
         const u = await run("manage_leads", { action: "update_property", ids: [id], fields: { streetAddress: plan.mailing_address, mailAddress: true } }, true);
-        if (u.dry || (u.res && !u.isError)) { report.applied.push(`update_property ${plan.mailing_address} (mailing)`); if (u.rec) written.push({ rec: u.rec, kind: "property", address: plan.mailing_address }); }
+        if (u.dry || (u.res && !u.isError)) { report.applied.push(`update_property ${plan.mailing_address} (mailing)`); if (u.rec) written.push({ rec: u.rec, kind: "mailing", address: plan.mailing_address }); }
         else failed("manage_leads.update_property (mailing address)", u.refused ? u : u.rec);
       }
     }
@@ -271,30 +282,44 @@ export async function applyPlan({ plan, cfg, callTool, prior = false, dryRun = f
     // 5. Read-back by id. Not recorded as calls (they are not writes, and a failed read is not a refused change); each write gets `confirmed`.
     if (!dryRun && written.length) {
       let again = null;
+      const seen = async (w) => {
+        if (w.kind === "note") {
+          const b = await run("search_lead_activities", { id: String(w.noteId), channel: "note" }, false, false);
+          return Boolean(b.body?.note && squash(b.body.note.content) === squash(w.content));
+        }
+        if (w.kind === "task") {
+          const b = await run("search_tasks", { id: w.taskId }, false, false);
+          const d = b.body?.data;
+          return Boolean(d && squash(d.content) === squash(w.content) && sameInstant(d.endAt, w.endAt));
+        }
+        if (!again) {
+          const b = await run("search_leads", { ids: [id] }, false, false);
+          again = (b.body && leadFromRead(b.body, id)) || {};
+        }
+        const list = again.leadPropertyList || [];
+        if (w.kind === "property") return list.some((p) => addrKey(p?.streetAddress) === addrKey(w.address));
+        if (w.kind === "mailing") return list.some((p) => p?.mailAddress === true && addrKey(p?.streetAddress) === addrKey(w.address));
+        const k = w.kind === "phones" ? phoneKey : emailKey;
+        const have = Array.isArray(again[w.kind]) ? again[w.kind].map(k) : null;
+        return Boolean(have) && have.length === w.list.length && have.every((x, i) => x === k(w.list[i]));
+      };
       for (const w of written) {
         try {
-          if (w.kind === "note") {
-            const b = await run("search_lead_activities", { id: String(w.noteId), channel: "note" }, false, false);
-            w.rec.confirmed = Boolean(b.body?.note && squash(b.body.note.content) === squash(w.content));
-          } else if (w.kind === "task") {
-            const b = await run("search_tasks", { id: w.taskId }, false, false);
-            const d = b.body?.data;
-            w.rec.confirmed = Boolean(d && squash(d.content) === squash(w.content) && sameInstant(d.endAt, w.endAt));
-          } else {
-            if (!again) {
-              const b = await run("search_leads", { ids: [id] }, false, false);
-              again = (b.body && leadFromRead(b.body, id)) || {};
-            }
-            if (w.kind === "property") w.rec.confirmed = (again.leadPropertyList || []).some((p) => addrKey(p?.streetAddress) === addrKey(w.address));
-            else {
-              const k = w.kind === "phones" ? phoneKey : emailKey;
-              const now = Array.isArray(again[w.kind]) ? again[w.kind].map(k) : null;
-              w.rec.confirmed = Boolean(now) && now.length === w.list.length && now.every((x, i) => x === k(w.list[i]));
-            }
-          }
+          w.rec.confirmed = await seen(w);
         } catch {
           w.rec.confirmed = false;
         }
+      }
+      for (const ms of waits) {                       // the read lag: wait, then look again for what was not seen yet
+        const left = written.filter((w) => w.rec.confirmed === false);
+        if (!left.length) break;
+        await sleep(ms);
+        again = null;
+        for (const w of left) {
+          try { w.rec.confirmed = await seen(w); } catch { w.rec.confirmed = false; }
+        }
+      }
+      for (const w of written) {
         if (w.rec.confirmed === false) report.notes_for_review.push(`${w.kind}: sent, but not yet seen in Lofty when read back`);
       }
     }
