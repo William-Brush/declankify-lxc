@@ -134,9 +134,11 @@ def compose(payload: dict, memo_id: str, contact_mode: bool = False) -> dict:
         b = task_body(r)
         tag = item_tag(memo_id, "t", f"{b}|{r.get('timedueby')}")
         tasks.append({"content": f"{b} {tag}", "body": b, "endAt": r.get("timedueby"), "tag": tag})
+    address_mode = lead.get("address_mode") if contact_mode and lead.get("address_mode") in ("replace", "keep") else None
     return {"version": COMPOSE_VERSION, "memo_id": memo_id,
             "lead": {"firstname": lead.get("firstname"), "lastname": lead.get("lastname")},
             "contact": contact, "mailing_address": lead.get("address") or None,
+            "address_mode": address_mode if lead.get("address") else None,
             "properties": properties, "notes": notes, "tasks": tasks}
 
 
@@ -158,7 +160,10 @@ def contact_words(kind: str, entry: dict) -> str:
     return f"{v} is saved only if he has no {noun} yet; otherwise it is not written."
 
 
-def address_words(addr: str) -> str:
+def address_words(addr: str, mode: str | None = None) -> str:
+    if mode == "replace":
+        return (f"{addr} becomes his mailing address. His current one stays on the lead as an ordinary property. "
+                f"(If {addr} is already one of his properties, nothing is written: mark it as his mailing address in Lofty.)")
     return f"{addr} is saved as his mailing address only if he has none yet; otherwise it is not written."
 
 
