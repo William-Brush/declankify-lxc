@@ -20,7 +20,7 @@ Send every lead id as a **string**, for example `"100001"`. Lofty ids are 64-bit
    - Otherwise, exactly one match: use its `leadId`.
    - None, or more than one: **stop. Write nothing.** Report `no unique lead match`, with the name searched and how many leads came back. Never create a lead.
 2. **Read before writing.** `search_leads` with `ids: ["<leadId>"]` for the lead's current phones, emails and properties. `search_lead_activities` (notes) for this lead.
-3. **Check this memo was not already applied.** If any existing note or task contains `[memo <memo_id>]`, stop and report `already applied`. This is what makes a re-run safe.
+3. **Check this memo was not already applied.** If any existing note or task contains `[memo <memo_id>]`, or a tag that starts `[memo <memo_id> ` (with a space after the id: the tag the no-model Send writes on each item), stop and report `already applied`. This is what makes a re-run safe.
 4. **Write**, in this order, each only if the payload has something for it:
    1. Lead details (a phone number or email: see `lead` below, and whether the first message says `CONTACT UPDATES: on`).
    2. Properties.

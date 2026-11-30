@@ -88,14 +88,18 @@ def runs(d: Data, limit: int) -> str:
     for m in sorted(d.memos(), key=lambda x: when_key(d, x), reverse=True)[:limit]:
         st = d.state(m)
         ex = d.usage_of(m, "extract")
-        ap = d.usage_of(m, "apply")
+        script = st.get("apply_engine") == "script"                 # D17: the Send ran no model; an older usage.apply.json is an earlier attempt's
+        ap = [] if script else d.usage_of(m, "apply")
         wall = lambda rs: f"{sum(r.get('wall_s') or 0 for r in rs):.0f}s" if rs else "-"           # noqa: E731
         turns = sum((r.get("totals") or {}).get("turns", 0) for r in ex + ap) or "-"
         outt = sum((r.get("totals") or {}).get("output", 0) or 0 for r in ex + ap) or "-"
         lc = (rj(d.derived / m / "lead-check.json") or {}).get("status", "-")
         note = st.get("push_error") or st.get("error") or ""
-        rows.append(f"{m:27} {when_key(d, m)[:16].replace('T', ' '):17} {str(st.get('phase')):13} {wall(ex):>8} {wall(ap):>7} {turns!s:>5} {outt!s:>8} "
+        apply_col = (f"{st.get('apply_seconds', 0):.0f}s*" if script and st.get("apply_seconds") is not None else wall(ap))
+        rows.append(f"{m:27} {when_key(d, m)[:16].replace('T', ' '):17} {str(st.get('phase')):13} {wall(ex):>8} {apply_col:>7} {turns!s:>5} {outt!s:>8} "
                     f"{str(st.get('writes_ok', '-')) + '/' + str(st.get('writes_failed', '-')):>13}  {lc}{('; ' + short(note, 90)) if note else ''}")
+    if any("s* " in r for r in rows[1:]):
+        rows.append("  * sent by the script, no model (D17): the seconds are the whole Send, Lofty included")
     return "\n".join(rows) if len(rows) > 1 else "(no memos found)"
 
 
@@ -112,7 +116,10 @@ def memo(d: Data, m: str) -> str:
     lc = rj(d.derived / m / "lead-check.json")
     if lc:
         out.append(f"  name check: {lc.get('status')} (leads returned: {lc.get('n')}) at {lc.get('checked_at')}")
-    for phase in ("extract", "apply"):
+    script = st.get("apply_engine") == "script"
+    if script:
+        out.append(f"\n  SEND by the script, no model (D17): {st.get('apply_seconds')}s in all; written items not yet seen when read back: {st.get('unconfirmed', 0)}")
+    for phase in ("extract",) if script else ("extract", "apply"):
         for r in d.usage_of(m, phase):
             t = r.get("totals") or {}
             out.append(f"\n  {phase.upper()} run (attempt {r.get('attempt')}): wall {r.get('wall_s')}s, model {t.get('model_s')}s, lofty {r.get('tool_s')}s, "
@@ -125,7 +132,7 @@ def memo(d: Data, m: str) -> str:
         out.append("\n  LOFTY CALLS (applied.json), in order:")
         for i, c in enumerate(cs, 1):
             action = (c.get("args") or {}).get("action")
-            flag = "ERROR" if c.get("isError") else "ok"
+            flag = "ERROR" if c.get("isError") else ("ok, not yet seen on read-back" if c.get("confirmed") is False else "ok")
             line = f"    {i:>2}. {c.get('tool')}{('.' + action) if action else ''}: {flag}"
             if c.get("isError"):
                 line += f" [{source(c.get('text'))}] {short(c.get('text'), 200)}"

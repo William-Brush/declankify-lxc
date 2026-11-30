@@ -103,7 +103,9 @@ class Reading(Base):
             self.assertIn(wanted, text)
         for jargon in ("DEMO-2026", "lead 4001", "heard as", "HTTP 403", "200127", "[check]", "In Lofty", "apply_mode", "phase", "applied",
                        "memo", "row_id", "fp", "payload", "held", "outbox", "runner"):
-            self.assertNotIn(jargon, text, jargon)
+            # the exact words Lofty will get (D17) are quoted as they are: a reminder there has always started "From the memo:"
+            self.assertNotIn(jargon, visible(re.sub(r'<pre class="plan-text">.*?</pre>', "", self.page(), flags=re.S)), jargon)
+        self.assertIn('From the memo: "call him about the listing on Wednesday"', html.unescape(text))
 
     def test_the_queue_comes_first_and_says_nothing_goes_until_send(self):
         page = self.page()

@@ -270,6 +270,16 @@ class UI(unittest.TestCase):
     def point(self, page, row_id, where=".item-text"):
         page.evaluate("(s) => document.querySelector(s).scrollIntoView({block:'center'})", sel(row_id))
         page.wait_for_timeout(60)
+        # A card that was just swapped in is still animating (settle-in) and can shift as the cards around it change: a touch made then lands
+        # on the move, not on the row. Wait until nothing on the page is running an animation and the row has stopped moving.
+        last = None
+        for _ in range(40):
+            busy = page.evaluate("() => document.getAnimations().some(a => a.playState === 'running')")
+            b = page.locator(f"{sel(row_id)} {where}").first.bounding_box()
+            if not busy and b == last:
+                break
+            last = b
+            page.wait_for_timeout(50)
         b = page.locator(f"{sel(row_id)} {where}").first.bounding_box()
         return b["x"] + min(90, b["width"] / 2), b["y"] + b["height"] / 2
 
@@ -378,7 +388,7 @@ class Layout(UI):
                 page.locator(".celebrate button").click()
                 page.wait_for_selector(".celebrate", state="detached")
                 continue
-            for target, label in ((f"{sel(rid(EARLY, 'reminder'))} summary", "sheet"), (f"#m-{MIS} .namefix summary", "name-sheet")):
+            for target, label in ((f"{sel(rid(EARLY, 'reminder'))} summary[data-action='edit']", "sheet"), (f"#m-{MIS} .namefix summary", "name-sheet")):
                 page.locator(target).click()
                 page.wait_for_selector("dialog.sheet[open]")
                 page.wait_for_timeout(400)
@@ -387,11 +397,11 @@ class Layout(UI):
                 page.wait_for_selector("dialog.sheet[open]", state="detached")
         s = self.serve("base")
         page = self.open(s, java_script_enabled=False)
-        for target in (f"{sel(rid(PROPM, 'property'))} summary", f"#m-{MIS} .namefix summary"):
+        for target in (f"{sel(rid(PROPM, 'property'))} summary[data-action='edit']", f"#m-{MIS} .namefix summary"):
             page.locator(target).click()
         self._check(page, "390/no-js-inline-edit-open")
         page = self.open(s, viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
-        page.locator(f"{sel(rid(PROPM, 'property'))} summary").click()
+        page.locator(f"{sel(rid(PROPM, 'property'))} summary[data-action='edit']").click()
         page.wait_for_selector("dialog.sheet[open]")
         page.wait_for_timeout(400)
         self._check(page, "390/sheet-property")
@@ -467,7 +477,7 @@ class Themes(UI):
                 page.wait_for_selector(".toast")
                 r = page.evaluate(CONTRAST_JS)
                 bad += [f"{sc}+toast: {b}" for b in r["bad"]]
-                page.locator(f"{sel(rid(EARLY, 'reminder'))} summary").click()
+                page.locator(f"{sel(rid(EARLY, 'reminder'))} summary[data-action='edit']").click()
                 page.wait_for_selector("dialog.sheet[open]")
                 bad += [f"{sc}+sheet: {b}" for b in page.evaluate(CONTRAST_JS)["bad"]]
                 page.keyboard.press("Escape")
@@ -501,7 +511,7 @@ class Themes(UI):
         self.assertEqual(page.evaluate("matchMedia('(prefers-color-scheme: dark)').matches"), True)
         self.swipe(page, rid(PROPM, "property"), 230)
         self.wait_mark(page, rid(PROPM, "property"), "accept")
-        page.locator(f"{sel(rid(PROPM, 'note'))} summary").click()
+        page.locator(f"{sel(rid(PROPM, 'note'))} summary[data-action='edit']").click()
         page.locator("dialog.sheet textarea").fill("Prefers texts over calls. Edited in the dark.")
         page.locator("dialog.sheet .btn--primary").click()
         self.wait_mark(page, rid(PROPM, "note"), "change")
@@ -558,7 +568,7 @@ class NoJS(UI):
         self.assertEqual(s.mark(note), "clear")
         self.assertEqual(page.locator(sel(note)).get_attribute("data-mark"), "none")
         # inline edit: the <details> opens in place (no sheet), the datetime field is a real picker
-        page.locator(f"{sel(rem)} summary").click()
+        page.locator(f"{sel(rem)} summary[data-action='edit']").click()
         self.assertTrue(page.locator(f"{sel(rem)} details").evaluate("d => d.open"))
         self.assertEqual(page.locator("dialog").count(), 0)
         page.locator(f"{sel(rem)} input[name=f_title]").fill("Email Test Testerson the signed agreement")
@@ -731,7 +741,7 @@ class Gestures(UI):
     def test_drag_inside_the_sheet_inputs_records_nothing(self):
         s = self.serve("base")
         page = self.open(s)
-        page.locator(f"{sel(rid(EARLY, 'reminder'))} summary").click()
+        page.locator(f"{sel(rid(EARLY, 'reminder'))} summary[data-action='edit']").click()
         b = page.locator("dialog.sheet input[name=f_title]").bounding_box()
         Touch(page).drag(b["x"] + 30, b["y"] + b["height"] / 2, 200, steps=10)
         self.settle(page, 500)
@@ -775,11 +785,38 @@ class Flows(UI):
         self.assertEqual([e["mark"] for e in s.lines(PROPM, prop)], ["accept", "clear", "delete", "clear"])
         self.no_stuck_rows(page)
 
+    def test_send_as_another_kind_a_reminder_into_the_note_and_a_note_as_a_reminder(self):
+        """D17: "Make it a note" is one tap with its own Undo; "Make it a reminder" opens the sheet with the reminder form, and only saving it moves."""
+        s = self.serve("base")
+        page = self.open(s)
+        rem = rid(EARLY, "reminder")
+        page.locator(f"{sel(rem)} [data-action=to_note]").click()
+        self.wait_mark(page, rem, "move")
+        self.assertIn("It will go into the note instead.", page.locator(".toast-msg").inner_text())
+        self.assertIn("Will be sent inside the note", page.locator(sel(rem)).inner_text())
+        self.until(lambda: s.mark(rem) == "move", msg="move on disk")
+        page.locator(f"{sel(rem)} [data-action=clear]").click()
+        self.wait_mark(page, rem, "none")
+        note = rid(PROPM, "note")
+        page.locator(f"{sel(note)} summary[data-action=to_reminder]").click()
+        page.wait_for_selector("dialog.sheet[open]")
+        self.assertEqual(page.locator("dialog.sheet .sheet-title").inner_text(), "Make it a reminder")
+        self.assertIsNone(s.mark(note))                                       # opening the form decides nothing
+        page.locator("dialog.sheet input[name=f_title]").fill("Follow up with Test Testerson")
+        page.locator("dialog.sheet input[name=f_timedueby]").fill("2026-12-05T10:30")
+        page.locator("dialog.sheet .btn--primary").click()
+        self.wait_mark(page, note, "move")
+        ev = s.mark_event(note)
+        self.assertEqual((ev["new"]["to"], ev["new"]["title"]), ("reminder", "Follow up with Test Testerson"))
+        self.assertTrue(ev["new"]["timedueby"].startswith("2026-12-05T10:30"))
+        self.assertIn("Will be sent as a reminder", page.locator(sel(note)).inner_text())
+        self.no_stuck_rows(page)
+
     def test_edit_sheet_open_close_paths_post_nothing_and_return_focus(self):
         s = self.serve("base")
         page = self.open(s)
         rem = rid(EARLY, "reminder")
-        summary = f"{sel(rem)} summary"
+        summary = f"{sel(rem)} summary[data-action='edit']"
         for how in ("escape", "close", "backdrop"):
             page.locator(summary).click()
             page.wait_for_selector("dialog.sheet[open]")
@@ -802,7 +839,7 @@ class Flows(UI):
     def test_edit_sheet_locks_background_scroll(self):
         s = self.serve("base")
         page = self.open(s)
-        page.locator(f"{sel(rid(EARLY, 'reminder'))} summary").click()
+        page.locator(f"{sel(rid(EARLY, 'reminder'))} summary[data-action='edit']").click()
         page.wait_for_selector("dialog.sheet[open]")
         y0 = page.evaluate("scrollY")
         page.mouse.move(195, 40)
@@ -829,7 +866,7 @@ class Flows(UI):
         page = self.open(s, ctx=ctx)
         settled = lambda: self.until(lambda: page.evaluate("(() => { const d = document.querySelector('dialog.sheet[open]'); return !!d && d.getAnimations().every((a) => a.playState === 'finished'); })()"),
                                      msg="sheet open and its animation finished")
-        page.locator(f"{sel(rid(PROPM, 'property'))} summary").click()
+        page.locator(f"{sel(rid(PROPM, 'property'))} summary[data-action='edit']").click()
         settled()                                                        # the slide-up animation (transform) has finished
         bottom_at = lambda want, msg: self.until(lambda: abs(rect()[1] - want) <= 1, msg=f"{msg} (sheet bottom {rect()[1]}, want {want})")
         rect = lambda: page.evaluate("(() => { const r = document.querySelector('dialog.sheet').getBoundingClientRect(); return [r.top, r.bottom]; })()")
@@ -849,7 +886,7 @@ class Flows(UI):
         page.keyboard.press("Escape")
         page.wait_for_selector("dialog.sheet[open]", state="detached")
         self.assertEqual(page.evaluate("document.querySelector('dialog.sheet').getAttribute('style') || ''").strip(), "", "closing clears the placement")
-        page.locator(f"{sel(rid(PROPM, 'property'))} summary").click()   # opens again in the right place, keyboard still up
+        page.locator(f"{sel(rid(PROPM, 'property'))} summary[data-action='edit']").click()   # opens again in the right place, keyboard still up
         settled()
         bottom_at(844 - 336, "reopened with the keyboard up: above it at once")
 
@@ -857,7 +894,7 @@ class Flows(UI):
         s = self.serve("base")
         page = self.open(s)
         rem = rid(EARLY, "reminder")
-        page.locator(f"{sel(rem)} summary").click()
+        page.locator(f"{sel(rem)} summary[data-action='edit']").click()
         title = page.locator("dialog.sheet input[name=f_title]")
         self.assertEqual(page.evaluate("[document.activeElement.name, document.activeElement.selectionStart, document.activeElement.value.length]"),
                          ["f_title", len("Email Test Testerson the listing agreement"), len("Email Test Testerson the listing agreement")])
@@ -879,7 +916,7 @@ class Flows(UI):
     def test_note_sheet_caret_goes_to_the_end_not_the_start(self):
         s = self.serve("base")
         page = self.open(s)
-        page.locator(f"{sel(rid(PROPM, 'note'))} summary").click()
+        page.locator(f"{sel(rid(PROPM, 'note'))} summary[data-action='edit']").click()
         page.wait_for_selector("dialog.sheet[open]")
         got = page.evaluate("[document.activeElement.tagName, document.activeElement.selectionStart, document.activeElement.value.length]")
         self.assertEqual(got[0], "TEXTAREA")
@@ -1193,7 +1230,7 @@ class Security(UI):
         self.assertIn(SCR, page.locator(card).inner_text())
         # the note in the sheet: exact text in the textarea; save keeps it exactly
         note = rid(XSS_MEMO, "note")
-        page.locator(f"{sel(note)} summary").click()
+        page.locator(f"{sel(note)} summary[data-action='edit']").click()
         ta = page.locator("dialog.sheet textarea")
         self.assertEqual(ta.input_value(), NASTY_NOTE)
         self.assert_inert(page, "sheet")
@@ -1203,7 +1240,7 @@ class Security(UI):
         self.assertEqual(s.mark_event(note)["new"]["notes"], NASTY_NOTE + " ✓")
         self.assertEqual(page.locator(f"{sel(note)} .item-text").inner_text(), NASTY_NOTE + " ✓")
         # the reminder title in its sheet, and the name inputs
-        page.locator(f"{sel(rid(XSS_MEMO, 'reminder'))} summary").click()
+        page.locator(f"{sel(rid(XSS_MEMO, 'reminder'))} summary[data-action='edit']").click()
         self.assertEqual(page.locator("dialog.sheet input[name=f_title]").input_value(), NASTY_TITLE)
         page.keyboard.press("Escape")
         page.wait_for_selector("dialog.sheet[open]", state="detached")
@@ -1217,7 +1254,7 @@ class Security(UI):
         s = self.serve("base", mutate=[add_word_memo])
         page = self.open(s)
         note = rid(LONG_MEMO, "note")
-        page.locator(f"{sel(note)} summary").click()
+        page.locator(f"{sel(note)} summary[data-action='edit']").click()
         ta = page.locator("dialog.sheet textarea")
         self.assertEqual(ta.input_value(), WORD5000)
         ta.fill(WORD5000 + "X")
@@ -1346,7 +1383,7 @@ class A11y(UI):
         s = self.serve("base")
         page = self.open(s)
         rem = rid(EARLY, "reminder")
-        page.locator(f"{sel(rem)} summary").focus()
+        page.locator(f"{sel(rem)} summary[data-action='edit']").focus()
         page.keyboard.press("Enter")
         page.wait_for_selector("dialog.sheet[open]")
         outside = []

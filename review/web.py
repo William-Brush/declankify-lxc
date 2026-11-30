@@ -49,6 +49,7 @@ sys.path.insert(0, str(HERE))
 import access as AC  # noqa: E402
 import auth as A  # noqa: E402
 import review as R  # noqa: E402
+C = R.C          # compose.py, through review.py (one import path, the same one the review image has)
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 MAX_BODY = 32 * 1024
@@ -108,7 +109,7 @@ def fingerprint(row: R.Row) -> str:
     re-check, the stale flag). A post made from a page rendered before any of that changed (another tab decided it, the name was
     fixed so it now needs a re-check) is refused instead of silently overwriting the newer state: without the state in here a
     stale Accept after a name fix would count as "looked at after the fix" and could ship the old spelling."""
-    seen = {"value": row.value, "mark": row.mark, "new": row.new_value if row.mark == "change" else None,
+    seen = {"value": row.value, "mark": row.mark, "new": row.new_value if row.mark in ("change", "move") else None,
             "recheck": row.recheck, "stale": row.stale}
     return hashlib.sha256(json.dumps(seen, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
 
@@ -247,6 +248,7 @@ ICONS_SVG = {
     "info": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
     "refresh": '<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/>',
     "mic": '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',
+    "swap": '<path d="M7 7h12l-3-3M17 17H5l3 3"/>',
 }
 
 
@@ -361,10 +363,73 @@ def _item_top(row: R.Row, v: dict) -> str:
 
 
 MARK_STATE = {"accept": ("accept", "check", "Will be sent"), "change": ("change", "edit", "Edited · will be sent"),
-              "delete": ("delete", "x", "Won’t be sent")}
+              "delete": ("delete", "x", "Won’t be sent"), "move": ("move", "swap", "Will be sent as another kind")}
 
 
-def render_row(row: R.Row, day: date, editable: bool) -> str:
+def move_words(row: R.Row) -> str:
+    """What a `move` mark does, in the state pill (D17)."""
+    nv = row.new_value or {}
+    if nv.get("to") == "note":
+        return "Will be sent inside the note"
+    if nv.get("to") == "reminder":
+        return f"Will be sent as a reminder · {due_words(nv.get('timedueby'))}"
+    return MARK_STATE["move"][2]
+
+
+def first_sentence(text: str, limit: int = 80) -> str:
+    s = " ".join(str(text or "").split())
+    m = re.match(r"(.+?[.!?])(\s|$)", s)
+    s = m.group(1) if m else s
+    return s if len(s) <= limit else s[: limit - 1].rstrip() + "…"
+
+
+def render_moves(row: R.Row, day: date, default_due: str | None) -> str:
+    """D17: send this item as another kind. A reminder or a sell-side property: one tap puts it in the note. A note: a reminder form,
+    pre-filled, that the client saves (so the due time is always one he confirmed). Rendered in the item's actions, open rows only."""
+    common = hidden(row_id=row.id, fp=fingerprint(row), day=day.isoformat())
+    if row.kind in ("reminder", "property") and "note" in R.MOVES.get(row.kind, ()) and row.value.get("agent_representation") != "buy":
+        return (f'<form class="act act--move" method="post" action="/mark">{common}{hidden(action="to_note")}'
+                f'<button class="btn btn--move" data-action="to_note">{icon("swap")}Make it a note</button></form>')
+    if row.kind == "note":
+        text = row.value.get("notes") or ""
+        due = str(default_due or "").replace(" ", "T")[:16]
+        return (f'<details class="act act--move" data-sheet data-sheet-title="Make it a reminder" data-sheet-kind="reminder">'
+                f'<summary class="btn btn--move" data-action="to_reminder">{icon("swap")}Make it a reminder</summary>'
+                f'<form class="editform" method="post" action="/mark">{common}{hidden(action="to_reminder")}'
+                f'<label class="field">Reminder<input type="text" name="f_title" value="{esc(first_sentence(text), quote=True)}"></label>'
+                f'<label class="field">When<input type="datetime-local" name="f_timedueby" value="{esc(due, quote=True)}"></label>'
+                f'<label class="field">What it says<textarea name="f_message" rows="3">{esc(text)}</textarea></label>'
+                '<button class="btn btn--primary">Send it as a reminder</button></form></details>')
+    return ""
+
+
+def render_plan(m: R.MemoView) -> str:
+    """D17: "What Send will write": the exact words and fields, from the same composer the runner sends with (compose.py). The parts that
+    depend on what Lofty holds at Send (his current numbers, whether he has a mailing address) are said in words."""
+    if m.plan_error:
+        return f'<p class="rec-flag">{icon("warn")}This can’t be sent as it stands: {esc(m.plan_error)}.</p>'
+    plan = m.plan
+    if not plan or not C.has_writes(plan):
+        return ""
+    li = []
+    for kind in ("phone", "email"):
+        e = plan["contact"].get(kind)
+        if e:
+            li.append(f'<li><span class="plan-k">{"Phone" if kind == "phone" else "Email"}</span> {esc(C.contact_words(kind, e))}</li>')
+    if plan.get("mailing_address"):
+        li.append(f'<li><span class="plan-k">Mailing address</span> {esc(C.address_words(plan["mailing_address"]))}</li>')
+    for pr in plan["properties"]:
+        li.append(f'<li><span class="plan-k">Property</span> {esc(C.property_words(pr))}</li>')
+    for n in plan["notes"]:
+        li.append(f'<li><span class="plan-k">Note</span><pre class="plan-text">{esc(n["body"])}</pre></li>')
+    for tk in plan["tasks"]:
+        li.append(f'<li><span class="plan-k">Reminder · {esc(due_words(tk["endAt"]))}</span><pre class="plan-text">{esc(tk["body"])}</pre></li>')
+    return (f'<details class="plan"><summary>{icon("info")}What Send will write to Lofty</summary>'
+            '<p class="plan-sub">Exactly these words, on the lead it was checked against. Each note and reminder also ends with a short tag, so sending twice never adds it twice.</p>'
+            f'<ul class="plan-list">{"".join(li)}</ul></details>')
+
+
+def render_row(row: R.Row, day: date, editable: bool, default_due: str | None = None) -> str:
     """One item of a recording in the queue. Unmarked: Accept / Edit / Cancel (siblings; Edit is a <details> holding the fix form,
     so with no JavaScript it opens inline). Marked: what the mark means, and Undo. `editable` is False on a recording that is on
     its way: no actions, no swipe."""
@@ -387,6 +452,8 @@ def render_row(row: R.Row, day: date, editable: bool) -> str:
         common = hidden(row_id=row.id, fp=fingerprint(row), day=day.isoformat())
         if mk:
             cls, ic, words = MARK_STATE[mk]
+            if mk == "move":
+                words = move_words(row)
             out.append(f'<div class="item-state item-state--{cls}"><span class="state-pill">{icon(ic)}{words}</span>{_undo_form(common)}</div>')
         else:
             if row.recheck:      # the name was fixed after this was looked at, and it still has the old spelling
@@ -401,6 +468,9 @@ def render_row(row: R.Row, day: date, editable: bool) -> str:
                        f'<form class="act act--cancel" method="post" action="/mark">{common}{hidden(action="remove")}'
                        f'<button class="btn btn--cancel" data-action="remove" aria-label="Cancel: this won’t be sent">{icon("x")}Cancel</button></form>'
                        '</div>')
+            moves = render_moves(row, day, default_due)
+            if moves:
+                out.append(f'<div class="item-moves">{moves}</div>')
     out.append("</div></li>")
     return "".join(out)
 
@@ -547,7 +617,9 @@ def render_queue_card(item: R.QueueItem, day: date, tz: ZoneInfo, today: date) -
         parts.append(render_pick(m, day))
         parts.append(render_name_fix(m, day))
     if m.rows:
-        parts.append('<ul class="items">' + "".join(render_row(r, day, not m.queued) for r in m.rows) + "</ul>")
+        parts.append('<ul class="items">' + "".join(render_row(r, day, not m.queued, m.default_due) for r in m.rows) + "</ul>")
+        if not m.queued:
+            parts.append(render_plan(m))
     else:
         parts.append('<p class="rec-empty">Nothing to add from this recording.</p>')
     notes = client_notes(m)
@@ -679,6 +751,8 @@ def render_history_item(row: R.Row) -> str:
         out.append(f'<p class="item-sub">{esc(v["sub"])}</p>')
     if row.lofty == "failed":
         out.append(f'<p class="hitem-flag">{icon("warn")}Didn’t save to Lofty</p>')
+    elif row.lofty == "unconfirmed":      # D17: the writer sent it and Lofty said ok, but reading it back by id did not show it (yet)
+        out.append(f'<p class="hitem-flag hitem-flag--soft">{icon("info")}Sent to Lofty, not yet seen there when read back. Check it in Lofty.</p>')
     out.append("</li>")
     return "".join(out)
 
@@ -787,7 +861,7 @@ def render_page(store: R.Store, day: date | None = None, error: str | None = Non
 # ---------------------------------------------------------------------------------------------------------------
 # actions (what a POST does). Each returns an error message for the client, or None.
 
-ACTION_MARK = {"remove": "delete", "fix": "change", "clear": "clear", "accept": "accept"}
+ACTION_MARK = {"remove": "delete", "fix": "change", "clear": "clear", "accept": "accept", "to_note": "move", "to_reminder": "move"}
 
 
 def _closed(mv: R.MemoView) -> str | None:
@@ -847,6 +921,10 @@ def do_mark(store: R.Store, form: dict[str, list[str]], by: str = "client") -> t
         new = None
         if action == "fix":
             new = {k: one(f"f_{k}") for k in R.EDITABLE[row.kind] if f"f_{k}" in form}
+        elif action == "to_note":
+            new = {"to": "note"}
+        elif action == "to_reminder":
+            new = {"to": "reminder", **{k: one(f"f_{k}") for k in ("title", "message", "timedueby")}}
         store.add_mark(row_id, ACTION_MARK[action], new, by=by)
         return None, anchor(row)
     except R.ReviewError as exc:

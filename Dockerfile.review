@@ -14,6 +14,7 @@ WORKDIR /app
 COPY review/web.py review/review.py review/auth.py review/access.py /app/review/
 COPY review/static/ /app/review/static/
 COPY runner/payload.py /app/runner/payload.py
+COPY runner/compose.py /app/runner/compose.py
 
 USER 10003
 EXPOSE 8080
