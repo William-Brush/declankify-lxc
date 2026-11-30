@@ -300,3 +300,15 @@ test("command line: a plan file whose sha256 is not the runner's is refused befo
   const r = spawnSync(process.execPath, [SCRIPT, MEMO, right], { env: { ...process.env, APPLY_OUT_DIR: dir, HOME: dir }, encoding: "utf8" });
   assert.match(JSON.parse(r.stdout.trim()).report.blocked_or_failed[0], /no valid lofty-guard.json/);
 });
+
+test("a fixed lead list (the older mode): the one listed lead with the name is used, and nothing else", async () => {
+  const two = [{ leadId: 1111, firstName: "Test", lastName: "Testerson" }, { leadId: Number(ID), firstName: "Test", lastName: "Testerson" }];
+  let f = fakeLofty({ leads: two });
+  let out = await applyPlan({ plan: plan({ notes: [note("x")] }), cfg: cfg({ allowedLeadIds: [ID] }), callTool: f.callTool });
+  assert.equal(out.result, "applied");
+  assert.equal(writes(f.st)[0].args.lead_id, ID);
+  f = fakeLofty({ leads: two });
+  out = await applyPlan({ plan: plan({ notes: [note("x")] }), cfg: cfg({ allowedLeadIds: ["1111", ID] }), callTool: f.callTool });
+  assert.equal(out.result, "no_lead");
+  assert.equal(writes(f.st).length, 0);
+});

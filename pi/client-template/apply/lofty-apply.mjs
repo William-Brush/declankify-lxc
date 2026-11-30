@@ -16,12 +16,12 @@
 //
 // Prints ONE JSON line: {result, lead_id, calls, report, lookup, unconfirmed, dry_run, seconds}. `calls` has the shape applied.json has always
 // had ({tool, args, isError, text (600 characters), read_contact?, confirmed?}), so the runner, the page and the digest read it as before.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { decide, consider, observe, loadConfig, leadIdOf, contactLists } from "../extensions/lofty-guard.js";
+import { decide, consider, observe, loadConfig, leadIdOf, contactLists, nameMatches } from "../extensions/lofty-guard.js";
 import { readServer, McpClient, classify } from "../lookup/lead-lookup.mjs";
 
 const PREFIX = "mcp__lofty__";
@@ -80,7 +80,7 @@ export async function applyPlan({ plan, cfg, callTool, prior = false, dryRun = f
   const done = (result, extra = {}) => {
     report.result = result;
     const unconfirmed = calls.filter((c) => c.confirmed === false).length;
-    return { result, lead_id: state.pinned, calls, report, lookup, unconfirmed, dry_run: dryRun, seconds: Math.round((now() - t0) / 100) / 10, ...extra };
+    return { result, lead_id: report.lead_id, calls, report, lookup, unconfirmed, dry_run: dryRun, seconds: Math.round((now() - t0) / 100) / 10, ...extra };
   };
 
   // One call through the guard. Returns {refused} | {dry} | {res, text, body, isError, rec}. A failed request stops the run (state unknown).
@@ -125,11 +125,17 @@ export async function applyPlan({ plan, cfg, callTool, prior = false, dryRun = f
     const key = [name.firstname, name.lastname].filter(Boolean).join(" ");
     const s = await run("search_leads", { filters: { key } });
     if (s.res) lookup = classify(s.res, { firstname: name.firstname, lastname: name.lastname || null });
-    if (!state.pinned) {
+    let id = state.pinned;
+    if (!id && cfg.allowedLeadIds.length && s.body && Array.isArray(s.body.leads)) {
+      // A fixed list in the client config (the older mode): the guard allows those ids and never pins. The lead is the ONE lead of this
+      // name search that carries the reviewed name and is on the list; decide() still checks every write against the list.
+      const hits = s.body.leads.filter((l) => nameMatches(l, cfg.leadName) && cfg.allowedLeadIds.includes(String(leadIdOf(l))));
+      if (hits.length === 1) id = String(leadIdOf(hits[0]));
+    }
+    if (!id) {
       report.blocked_or_failed.push(`no unique lead match for "${key}" (${lookup?.n ?? 0} found)`);
       return done("no_lead");
     }
-    const id = state.pinned;
     report.lead_id = id;
 
     // 2. Read the lead by id: his phones, emails and properties as Lofty has them now.
@@ -297,6 +303,22 @@ export async function applyPlan({ plan, cfg, callTool, prior = false, dryRun = f
 }
 
 // ---- command line -----------------------------------------------------------------------------------------------------------
+// Lofty's URL must be https (readServer). Only the offline end-to-end tests may point it at a plain-http server, and only on this machine's own
+// loopback address, with LOFTY_APPLY_LOOPBACK_OK=1 set by the test (the agent container never sets it).
+function serverFor(path) {
+  try {
+    return readServer(path);
+  } catch (e) {
+    if (process.env.LOFTY_APPLY_LOOPBACK_OK !== "1") throw e;
+    const raw = JSON.parse(readFileSync(path, "utf8"))?.mcpServers?.lofty;
+    const u = new URL(raw.url);
+    if (u.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(u.hostname)) throw e;
+    const headers = {};
+    for (const [k, v] of Object.entries(raw.headers && typeof raw.headers === "object" ? raw.headers : {})) if (typeof v === "string" && /^[A-Za-z0-9-]+$/.test(k)) headers[k] = v;
+    return { url: u.href, headers };
+  }
+}
+
 async function main(argv) {
   const out = (o) => console.log(JSON.stringify(o));
   const [memoId, sha, ...flags] = argv.slice(2);
@@ -316,7 +338,7 @@ async function main(argv) {
   cfg = loadConfig(process.env.LOFTY_GUARD_CONFIG || join(home, "lofty-guard.json"));
   if (!cfg) return bad("no valid lofty-guard.json");
   try {
-    server = readServer(process.env.APPLY_MCP_CONFIG || join(home, "mcp.json"));
+    server = serverFor(process.env.APPLY_MCP_CONFIG || join(home, "mcp.json"));
   } catch {
     return bad("mcp.json unreadable");
   }
@@ -332,6 +354,7 @@ async function main(argv) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const isMain = () => { try { return Boolean(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); } catch { return false; } };
+if (isMain()) {
   main(process.argv).catch(() => console.log(JSON.stringify({ result: "error", lead_id: null, calls: [], report: { blocked_or_failed: ["writer crashed"] }, lookup: null, unconfirmed: 0 }))).finally(() => process.exit(0));
 }
