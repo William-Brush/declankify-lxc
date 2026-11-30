@@ -1,6 +1,53 @@
-# DeClankify LXC: create it, install Docker, run intake, build the Pi agent
+# DeClankify
+
+**Press once, say it, and get back to the people.** A real-estate agent presses his iPhone's Action Button and talks. A couple of minutes later the memo is waiting on his review page as cards (a note, a reminder with a real date, a property, a contact change), already matched to the lead in his CRM (Lofty). He accepts, edits or swipes away each card. Nothing reaches the CRM until he presses **Send**.
+
+This repo is the build: the upload endpoint, the memo runner, the review page, the CRM guard, and the installer for the Proxmox LXC it all runs on. It has been live for one pilot client since 2026-11-28. Built for Lyceum Demo Day; the 5-minute Demo Day video is handed in with this repo.
+
+## The Demo Day story
+| | |
+|---|---|
+| **Who says yes** | My first client, a real-estate agent. He needed to work his leads in his CRM but hated more screen time. He already talked into voice memos all day; they never reached the CRM. |
+| **What he'd pay** | $100 a month, his figure, once it does everything he wants. Several agents he knows want it too. |
+| **The build running** | Live on a server I run, with the model on my own GPUs (no public AI company, nothing trained on his data). The video shows a real memo going from the phone to the CRM. |
+| **The evidence** | Live Send of 2026-11-30, done by plain code (decision D17, no model): 3 memos, 10 writes, 0 failed, and every write matched a read of the CRM afterwards. An earlier live Send found two leads with the same name and refused to write until he picked one. Only the test lead (Test Testerson) was used. |
+| **The ask** | Early access to the beta, free for the first two months; referral bonuses after version 1. |
+
+## How one memo travels
+```
+iPhone   Action Button → Shortcut records and transcribes on the phone
+intake/  upload over an encrypted tunnel, with a token that can only upload; one private folder per client
+runner/  1. the model writes a draft list (JSON only, no tools), following the skill
+         2. payload.py checks it with no model: schema, dates and time zones, names really in the transcript
+         3. one read-only CRM search for the lead (D13), so the card says "Found in Lofty" or warns
+review/  cards behind an email sign-in: accept, edit, delete, fix a misheard name, choose between two leads; Send
+runner/  4. Send: plain code writes each approved item (D17), behind lofty-guard: no deletes, no messages,
+            no lead except the one he approved; each write is read back
+```
+
+**The skill** is `pi/client-template/skills/memo-to-lead/` (`SKILL.md`, `2-map.md`, `3-step.md`, `lofty-mapping.md`). It started as the ICM folder from class; every mistake a test run made became a written rule. `sync-skill.sh` copies it byte for byte from the workspace, so the files I edit are the files in production.
+
+**More detail:** `runner/README.md` (the pipeline and the queue), `review/README.md` (the page), `docs/SERVICE-GUIDE.md` (running it), `docs/*-plan.md` (how each feature was planned), `BRANCHING.md` (main = what is deployed, tagged `deployed-*`).
+
+## Run the tests
+```bash
+python3 -I -B -m unittest discover -s runner/tests -p "test_*.py"   # some skip without a real Pi binary or Docker
+python3 -I -B -m unittest discover -s review/tests -p "test_*.py"   # made-up data only
+node --test pi/client-template/tests/*.test.mjs                     # guard, lookup and writer
+cd intake && python -m pytest -q                                    # in a venv built from requirements-dev.txt
+```
+Last run on `main`, 2026-11-29 (macOS, Python 3.11): runner 242 tests OK (24 skipped), review 371 tests OK (1 skipped), Node 175 tests OK. The intake suite was not run that day.
+
+---
+
+# Install and operate: create the LXC, install Docker, run intake, build the Pi agent
+
+<details>
+<summary>First install on the real LXC (2026-11-25)</summary>
 
 **Status: installed and tested on the real LXC, 2026-11-25.** The one-file installer ran end-to-end on CT110 (`DeClankify`, Ubuntu 26.04 LTS, unprivileged, `nesting=1`): Docker installed, both images built (`declankify/intake:0.1.0`, `declankify/pi:1.6.0`), intake container healthy on the internal network, 37/37 intake tests passing in a Python 3.14.4 venv, LAN-only healthz check passed and reverted to internal-only. Issue found and fixed during the run: CT110's `net0` had ip/gw swapped (the container was holding the router's IP `192.168.1.1`); corrected to `ip=192.168.1.110/24,gw=192.168.1.1` (Will-approved). Tailscale Funnel ingress deployed and publicly verified 2026-11-25 (`https://declankify.tail6bf09e.ts.net/healthz` → `ok` from the internet via the Funnel relay; node tagged `tag:declankify`; ACL containment per spec §6 — tag cannot initiate, only Will's identity reaches it). Not yet checked: the Pi `models.json` config, Debian 13. Caveat: `/srv/declankify` sits on the container rootfs, not an mp0 volume (installer warning; flagged to Will). Design lives in `projects/DeClankify/03_spec/client-storage-lxc.md`; this is the execution side.
+
+</details>
 
 ## One-file install (the short way)
 `make-installer.sh` packs this whole folder into **one file**, `dist/declankify-install.sh`. Copy that file into the LXC and run it:
