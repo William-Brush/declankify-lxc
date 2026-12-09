@@ -10,7 +10,7 @@
 #
 # The installer unpacks to /opt/declankify (never touching an existing .env or pi/agent-* folder),
 # then runs bootstrap.sh with whatever arguments you gave it (--dry-run, --no-start, --skip-token ...).
-# Excluded from the archive: tools/ (this script, create-lxc.sh, sync-skill.sh, publish-public.sh: never needed on the LXC), dist/, .git (the history stays in the vault, never on the LXC), caches, any .env.
+# Excluded from the archive: docs/img/ (pictures for the README), tools/ (this script, create-lxc.sh, sync-skill.sh, publish-public.sh: never needed on the LXC), dist/, .git (the history stays in the vault, never on the LXC), caches, any .env.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd)"              # the repo root (this script is in tools/)
@@ -29,7 +29,7 @@ if tar --version 2>/dev/null | grep -qi bsdtar; then
   TAR_EXTRA=(--no-xattrs --no-mac-metadata)
 fi
 tar "${TAR_EXTRA[@]+"${TAR_EXTRA[@]}"}" -C "$SRC" -czf "$WORK/bundle.tgz" \
-  --exclude='./dist' --exclude='./tools' \
+  --exclude='./dist' --exclude='./tools' --exclude='./docs/img' \
   --exclude='./.git' --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.venv' \
   --exclude='.env' --exclude='*.env' --exclude='./pi/agent-*' \
   .

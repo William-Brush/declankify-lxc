@@ -36,6 +36,9 @@ It started as a pipeline run by hand: point a model at a folder, read what comes
 `tools/sync-skill.sh` copies the four files byte for byte from where they are edited (`projects/DeClankify/memo-to-json-flow/` in the author's notes), and `--check` refuses a stale copy before the installer is built, so editing the folder is how production changes. `runner/tests/test_skill_schema.py` checks the skill's text against Lofty's real tool schemas.
 
 ## How one memo travels
+![How DeClankify works: the iPhone uploads through a tunnel to intake; the AI drafts a list with no tools; code checks it; the agent reviews cards on the review page; on Send, code writes to Lofty through the guard](docs/img/declankify-flow.png)
+
+The pilot as it runs: the model on the author's GPU server, everything else in one LXC on a Proxmox server, sign-in to the review page by email through Cloudflare Access. Step by step:
 ```
 iPhone   Action Button → Shortcut records and transcribes on the phone
 intake/  PUT over Tailscale Funnel (HTTPS), with a token that can only upload; one folder per client
@@ -73,6 +76,7 @@ The model runs inside **Pi**, an open-source coding-agent CLI (npm `@earendil-wo
 | `tools/` | never shipped to the server: `create-lxc.sh` (on the Proxmox host: creates the CT, dry run unless `--apply`), `make-installer.sh` (packs the repo into one self-checking file, `dist/declankify-install.sh`), `sync-skill.sh` and `publish-public.sh` (author only: they need the author's notes; see below) |
 | `env.example` | the `.env` template (no secrets) |
 | `docs/SERVICE-OVERVIEW-CLIENT.md` | the plain-language overview for a client: what happens to their recordings |
+| `docs/img/declankify-flow.png` | the flow diagram above (from the Demo Day presentation); left out of the installer |
 | `BRANCHING.md` | `main` is what is deployed (tagged `deployed-*`), `dev` is tested and waiting, `feature/*` is work; how the public repo is published |
 | `AGENTS.md` | the map for an AI agent working in this repo: what may move, what may not, the install order, the tests |
 
