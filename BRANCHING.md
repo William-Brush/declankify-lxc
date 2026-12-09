@@ -8,7 +8,7 @@ This folder is its own git repository (Will, 2026-11-29: "we should be using ver
 | `dev` | work that is finished and tested, not yet deployed | Feature branches merge here (`git merge --no-ff`) once the suites pass. |
 | `feature/<name>` | one piece of work | Cut from `dev`. Small commits. Never deployed from a feature branch. |
 
-Deploy: merge `dev` into `main`, run the suites, `./make-installer.sh`, push the installer to the LXC, tag `main`.
+Deploy: merge `dev` into `main`, run the suites, `tools/sync-skill.sh --check`, `tools/make-installer.sh`, push the installer to the LXC, tag `main`.
 Roll back: check out the previous `deployed-*` tag, rebuild the installer, redeploy.
 
 Never commit: `.env`, tokens, the Lofty key, anything under `pi/agent-*`, `dist/` (generated).
@@ -18,7 +18,7 @@ Never commit: `.env`, tokens, the Lofty key, anything under `pi/agent-*`, `dist/
 branches, the `deployed-*` tags or the working history, whose files and commit messages name the client and the infrastructure.
 The full history lives only in this local repo (a bundle backup is in the project notes).
 
-- Publish with `./publish-public.sh [REF] [MESSAGE]`: it greps the tree against a deny-list kept outside the repo, then pushes
+- Publish with `tools/publish-public.sh [REF] [MESSAGE]`: it greps the tree against a deny-list kept outside the repo, then pushes
   one new commit with that tree on top of the public `main`.
 - Plain `git push` is refused by a local `pre-push` hook (`.git/hooks/pre-push`; set it up again on a fresh clone).
 - Tags stay local. Rollback uses the local `deployed-*` tags.

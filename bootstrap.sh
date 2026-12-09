@@ -108,15 +108,20 @@ has_hash() { case ",$(env_hashes "$1")," in *",$2:"*) return 0 ;; esac; return 1
 next_steps() {
   cat <<NEXT
 
-Done. Still to do by hand (README.md has detail):
-  1. Pi model config, once per client ($CLIENTS):
-       bash $APP/install-agent-home.sh <slug>  copies the templates into pi/agent-<slug>/; there, write models.json
-       from models.json.example (endpoint, key, model), then  chmod 600 and chown $PI_UID:$PI_UID  on it. Smoke test (no client data is read):
+Done. Still to do by hand, once per client ($CLIENTS); README.md, Install, has each step in full:
+  1. Agent home:  bash $APP/install-agent-home.sh <slug>
+     then in $APP/pi/agent-<slug>/ write models.json and mcp.json from the .example files (model endpoint
+     and key; Lofty API key), chmod 600, chown $PI_UID:$PI_UID. Smoke test (no client data is read):
        $APP/agent.sh <slug> --no-approve -p "Reply with the word ready."
-  2. Ingress (after the tailnet/ACL decision): set TS_AUTHKEY in .env, then
-       docker compose --profile ingress up -d
+  2. Client settings:  mkdir -p $APP/clients && cp $APP/runner/client-config.example.json $APP/clients/<slug>.json
+     (edit "timezone" and "model"), then
+       python3 -I $APP/runner/run_memos.py --client <slug> --init
+  3. Review page and runner units:  bash $APP/install-review.sh <slug> --public-host <name> ...
+     add a login (python3 -I $APP/review/auth.py --client <slug> add EMAIL --generate --out /root/login.txt),
+     then run install-review.sh again to start the page.
+  4. Uploads from the phone: set TS_AUTHKEY in .env, then  docker compose --profile ingress up -d
      The public node name stays 'declankify' (never a client name).
-  3. Another client later: bash $APP/bootstrap.sh --client <slug>   (existing clients keep their tokens)
+  5. Another client later: bash $APP/bootstrap.sh --client <slug>   (existing clients keep their tokens)
 NEXT
 }
 
@@ -198,7 +203,7 @@ is_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'instal
 STEP="base packages"
 say "Installing base tools"
 run apt-get update
-run apt-get install -y --no-install-recommends ca-certificates curl gnupg jq git openssl iproute2
+run apt-get install -y --no-install-recommends ca-certificates curl gnupg jq git openssl iproute2 python3 tzdata   # python3 + tzdata: the runner, install-agent-home.sh and review/auth.py run on the host
 
 # ---------------------------------------------------------------------------- 2. conflicts
 STEP="remove conflicting packages"
@@ -369,7 +374,7 @@ done
 STEP=".env"
 say "Configuration file $APP/.env"
 if [ "$DRY_RUN" = 0 ]; then
-  [ -f "$APP/env.example" ] || die "$APP/env.example missing. Copy this folder's files to $APP first (README step 3)."
+  [ -f "$APP/env.example" ] || die "$APP/env.example missing. Unpack the files first: bash declankify-install.sh does it (README.md, Install)."
 fi
 if [ -f "$APP/.env" ]; then
   info ".env exists; not overwriting"
@@ -451,7 +456,7 @@ else
   say "Building images and starting the default stack (intake)"
   if [ "$DRY_RUN" = 0 ]; then
     for f in compose.yml intake/Dockerfile intake/requirements.txt intake/app/main.py Dockerfile.pi serve.json agent.sh; do
-      [ -f "$APP/$f" ] || die "$APP/$f missing. Copy this folder's files to $APP first (README step 3)."
+      [ -f "$APP/$f" ] || die "$APP/$f missing. Unpack the files first: bash declankify-install.sh does it (README.md, Install)."
     done
     cd "$APP"
   fi

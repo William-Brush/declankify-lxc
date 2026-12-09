@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Builds dist/declankify-install.sh: ONE self-extracting file containing this whole folder
+# Builds dist/declankify-install.sh: ONE self-extracting file containing the whole repo
 # (compose, intake service, Dockerfiles, bootstrap.sh). Run on any machine with bash and GNU tar or
 # macOS's bsdtar (macOS metadata and xattrs are kept out of the archive).
 #
-#   ./make-installer.sh
+#   tools/make-installer.sh            (from the repo root, or anywhere: it finds the root itself)
 #   scp dist/declankify-install.sh root@<lxc>:/root/        (or pct push <id> ... on the Proxmox host)
 #   # inside the LXC, as root:
 #   bash /root/declankify-install.sh
 #
 # The installer unpacks to /opt/declankify (never touching an existing .env or pi/agent-* folder),
 # then runs bootstrap.sh with whatever arguments you gave it (--dry-run, --no-start, --skip-token ...).
-# Excluded from the archive: this script, publish-public.sh, create-lxc.sh (Proxmox host only), dist/, .git (the history stays in the vault, never on the LXC), caches, any .env.
+# Excluded from the archive: tools/ (this script, create-lxc.sh, sync-skill.sh, publish-public.sh: never needed on the LXC), dist/, .git (the history stays in the vault, never on the LXC), caches, any .env.
 set -euo pipefail
 
-SRC="$(cd "$(dirname "$0")" && pwd)"
+SRC="$(cd "$(dirname "$0")/.." && pwd)"              # the repo root (this script is in tools/)
 OUT_DIR="$SRC/dist"
 FINAL="$OUT_DIR/declankify-install.sh"
 mkdir -p "$OUT_DIR"
@@ -29,7 +29,7 @@ if tar --version 2>/dev/null | grep -qi bsdtar; then
   TAR_EXTRA=(--no-xattrs --no-mac-metadata)
 fi
 tar "${TAR_EXTRA[@]+"${TAR_EXTRA[@]}"}" -C "$SRC" -czf "$WORK/bundle.tgz" \
-  --exclude='./dist' --exclude='./make-installer.sh' --exclude='./publish-public.sh' --exclude='./create-lxc.sh' \
+  --exclude='./dist' --exclude='./tools' \
   --exclude='./.git' --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.venv' \
   --exclude='.env' --exclude='*.env' --exclude='./pi/agent-*' \
   .

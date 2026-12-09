@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run on the PROXMOX HOST (not inside any container). Creates the DeClankify LXC.
+#   CTID=<id> TEMPLATE=<storage:vztmpl/...> DATA_STORAGE=<pool> tools/create-lxc.sh [--apply]
 # Dry-run by default: prints the pct command and exits. Nothing is created without --apply.
 set -euo pipefail
 
@@ -10,7 +11,7 @@ TEMPLATE="${TEMPLATE:-}"                          # required. e.g. local:vztmpl/
 CT_OSTYPE="${CT_OSTYPE:-}"                        # default: from the template name (ubuntu-* -> ubuntu, debian-* -> debian)
 ROOTFS_STORAGE="${ROOTFS_STORAGE:-local-lvm}"
 ROOTFS_GB="${ROOTFS_GB:-16}"
-DATA_STORAGE="${DATA_STORAGE:?set DATA_STORAGE to the storage pool for client audio (pvesm status)}"
+DATA_STORAGE="${DATA_STORAGE:-}"                  # required. The storage pool for client audio (pvesm status)
 DATA_GB="${DATA_GB:-200}"                         # PLACEHOLDER: size from the MB/min measurement (spike S3)
 BRIDGE="${BRIDGE:-vmbr0}"
 GATEWAY="${GATEWAY:-192.168.1.1}"
@@ -34,6 +35,7 @@ done
 
 [ -n "$CTID" ]     || { echo "Set CTID (see: pvesh get /cluster/nextid)" >&2; exit 2; }
 [ -n "$TEMPLATE" ] || { echo "Set TEMPLATE (see: pveam list local)" >&2; exit 2; }
+[ -n "$DATA_STORAGE" ] || { echo "Set DATA_STORAGE to the storage pool for client audio (see: pvesm status)" >&2; exit 2; }
 case "$CTID" in (*[!0-9]*|'') echo "CTID must be a number" >&2; exit 2 ;; esac
 if [ "$CTID" -lt 100 ] || [ "$CTID" -gt 254 ]; then
   echo "CTID $CTID would break the <prefix>.<CTID> address pattern; set IP_CIDR explicitly." >&2; exit 2
@@ -74,12 +76,10 @@ cat <<NEXT
 
 Created CT $CTID (stopped). Next, on this host:
   pct start $CTID
-  # from this folder: copy everything (compose.yml, .dockerignore, Dockerfile.pi, Dockerfile.review,
-  # serve.json, env.example, bootstrap.sh, intake/, pi/, runner/, review/) into /opt/declankify in one go
-  # (or build dist/declankify-install.sh with ./make-installer.sh and push that one file):
-  tar -czf /tmp/declankify.tgz --exclude=.env -C . .
-  pct push $CTID /tmp/declankify.tgz /root/declankify.tgz
-  pct exec $CTID -- sh -c 'mkdir -p /opt/declankify && tar -xzf /root/declankify.tgz -C /opt/declankify'
-  pct exec $CTID -- bash /opt/declankify/bootstrap.sh --dry-run
-  pct enter $CTID      # then run /opt/declankify/bootstrap.sh in a real terminal (the token prints there)
+  # build the one-file installer from the repo root (tools/make-installer.sh), then:
+  pct push $CTID dist/declankify-install.sh /root/declankify-install.sh
+  pct enter $CTID      # then, in that real terminal (the upload token prints there once):
+                       #   bash /root/declankify-install.sh --dry-run --client <slug>
+                       #   bash /root/declankify-install.sh --client <slug>
+  # The README's Install section has the rest (agent home, client settings, review page, Funnel).
 NEXT

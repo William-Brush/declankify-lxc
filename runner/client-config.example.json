@@ -5,6 +5,7 @@
   "extract_thinking": "medium",
   "apply_thinking": "medium",
   "apply_mode": "hold",
+  "apply_engine": "script",
   "allowed_lead_ids": [],
   "agent_command": "/opt/declankify/agent-batch.sh",
   "agent_timeout_s": 900,

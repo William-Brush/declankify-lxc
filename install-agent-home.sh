@@ -9,7 +9,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 AH="$HERE/pi/agent-$SLUG"
 T="$HERE/pi/client-template"
 [ -d "$AH" ] || { echo "missing $AH: add the client first with bootstrap.sh --client $SLUG" >&2; exit 1; }
-[ -f "$T/skills/memo-to-lead/SKILL.md" ] || { echo "skill not in the bundle: run ./sync-skill.sh and rebuild the installer" >&2; exit 1; }
+[ -f "$T/skills/memo-to-lead/SKILL.md" ] || { echo "skill not in the bundle: run tools/sync-skill.sh and rebuild the installer" >&2; exit 1; }
 mkdir -p "$AH/skills/memo-to-lead" "$AH/extensions" "$AH/lookup" "$AH/apply"
 cp -f "$T"/skills/memo-to-lead/*.md "$AH/skills/memo-to-lead/"
 cp -f "$T/extensions/lofty-guard.js" "$AH/extensions/"

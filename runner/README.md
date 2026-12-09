@@ -1,6 +1,6 @@
 # Memo runner: a memo lands, it is checked and held, Send writes it to Lofty
 
-`run_memos.py` runs on the LXC host (not in a container, because it starts the agent containers), one run at a time per client (a file lock). Standard library only. The skill the model follows is `pi/client-template/skills/memo-to-lead/`, copied from the vault by `sync-skill.sh`.
+`run_memos.py` runs on the LXC host (not in a container, because it starts the agent containers), one run at a time per client (a file lock). Standard library only. The skill the model follows is `pi/client-template/skills/memo-to-lead/`, copied from the vault by `tools/sync-skill.sh`.
 
 ```
 iPhone Quick Memo → intake (PUT) → buckets/<client>/memos/<id>/{audio.m4a, transcript.txt, meta.json}

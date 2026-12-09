@@ -2,20 +2,22 @@
 # Publish a ref's tree (default: main) to the PUBLIC GitHub repo as ONE new commit on top of the public history.
 # The working history (feature branches, deploy tags, commit messages) stays in this local repo and is never pushed.
 #
-#   ./publish-public.sh [REF] [MESSAGE]          e.g.  ./publish-public.sh main "Release 2026-12-09"
+#   tools/publish-public.sh [REF] [MESSAGE]      e.g.  tools/publish-public.sh main "Release 2026-12-09"
+#
+# Author only: it needs the deny-list in the author's vault. A fork publishes however it likes.
 #
 # Before pushing it greps the tree for every pattern in a deny-list kept OUTSIDE this repo (one extended regex per
 # line, case-insensitive; blank lines and lines starting with # are ignored) and refuses on any match.
-# Env: DENYLIST (default ../../projects/DeClankify/public-denylist.txt), PUBLIC_REMOTE (default origin).
+# Env: DENYLIST (default <repo>/../../projects/DeClankify/public-denylist.txt), PUBLIC_REMOTE (default origin).
 # The local pre-push hook refuses every push that does not come from this script.
 set -euo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"              # the repo root (this script is in tools/)
 REF="${1:-main}"
 MSG="${2:-Release $(date -u +%F)}"
-DENY="${DENYLIST:-$HERE/../../projects/DeClankify/public-denylist.txt}"
+DENY="${DENYLIST:-$ROOT/../../projects/DeClankify/public-denylist.txt}"
 REMOTE="${PUBLIC_REMOTE:-origin}"
 die() { printf 'publish-public: %s\n' "$*" >&2; exit 1; }
-cd "$HERE"
+cd "$ROOT"
 
 [ -f "$DENY" ] || die "deny-list not found: $DENY"
 PATTERNS="$(mktemp)"; trap 'rm -f "$PATTERNS"' EXIT
