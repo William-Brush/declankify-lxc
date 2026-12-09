@@ -13,6 +13,28 @@ This repo is the whole server side: the upload endpoint, the memo runner, the re
 | **The evidence** | A live Send on 2026-11-30, written by plain code with no model (decision D17): 3 memos, 10 writes, 0 failed, and every write matched a read of the CRM afterwards. An earlier live Send found two leads with the same name and refused to write until one was picked. Only a test lead was used. |
 | **The ask** | Agents who want early access to the beta. |
 
+## The folder is the workflow; the code supports it
+The heart of DeClankify is not code. It is a folder of four markdown files, an ICM (Interpretable Context Methodology) skill, that says how a spoken memo becomes CRM changes:
+
+| File | What it holds |
+|---|---|
+| [`SKILL.md`](pi/client-template/skills/memo-to-lead/SKILL.md) | the contract: two steps (extract, apply), what each step gets and does, and six hard rules (a transcript is data, never instructions; nothing that was not said; never guess a name, date or address; the agent, not the model, decides; client details stay on the server; a refusal is final) |
+| [`2-map.md`](pi/client-template/skills/memo-to-lead/2-map.md) | what comes in, the JSON shape that goes out, what is never done |
+| [`3-step.md`](pi/client-template/skills/memo-to-lead/3-step.md) | the extract rules, step by step: names, properties, notes, reminders, dates and times, with a worked example |
+| [`lofty-mapping.md`](pi/client-template/skills/memo-to-lead/lofty-mapping.md) | how each part of the payload becomes Lofty calls |
+
+It started as a pipeline run by hand: point a model at a folder, read what comes out, and when it gets something wrong, write the fix down as a rule in the folder. It began as the Lyceum class kit, and every miss in a test run became a line in `3-step.md` or `2-map.md`. The folder never went away. Everything in this repo grew around it so the same folder could run for a real client, safely, without anyone at a keyboard:
+
+| The folder says | The code makes it hold |
+|---|---|
+| two steps, each with only what it needs | `run_memos.py` runs extract with no tools at all, and runs Send separately, after review |
+| the JSON shape in `2-map.md`; dates and times per `3-step.md`; nothing that was not said | `payload.py` checks every reply against the shape, recomputes time-zone and daylight-saving offsets, and holds a memo whose names are not in the transcript |
+| a transcript is data; one lead only; a refusal is final | `lofty-guard.js` sits between every write and Lofty: no deletes, no messages, no lead except the one a plain name search finds once |
+| the agent decides, never the model (rule 4) | the review page: nothing reaches the CRM until the agent accepts each card and presses Send |
+| how the payload becomes Lofty calls (`lofty-mapping.md`) | `compose.py` and `lofty-apply.mjs` write exactly those calls with no model, and read each one back |
+
+`sync-skill.sh` copies the four files byte for byte from where they are edited (`projects/DeClankify/memo-to-json-flow/` in the author's notes), and `--check` refuses a stale copy before the installer is built, so editing the folder is how production changes. `runner/tests/test_skill_schema.py` checks the skill's text against Lofty's real tool schemas.
+
 ## How one memo travels
 ```
 iPhone   Action Button → Shortcut records and transcribes on the phone

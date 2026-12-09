@@ -23,9 +23,9 @@ grep -vE '^[[:space:]]*(#|$)' "$DENY" > "$PATTERNS" || true
 [ -s "$PATTERNS" ] || die "deny-list has no patterns: $DENY"
 
 TREE="$(git rev-parse --verify "$REF^{tree}")" || die "no such ref: $REF"
-if git grep -I -n -i -E -f "$PATTERNS" "$REF" -- . ; then
-  die "the lines above match the deny-list: nothing published"
-fi
+# git grep exits 1 for "no match", 0 for a match, 128 for any error (bad regex, bad ref): only 1 may continue.
+rc=0; git grep -I -n -i -E -f "$PATTERNS" "$REF" -- . || rc=$?
+[ "$rc" = 1 ] || die "deny-list matched (lines above) or the check failed (exit $rc): nothing published"
 printf 'deny-list: no match in %s (%s patterns)\n' "$REF" "$(wc -l < "$PATTERNS" | tr -d ' ')"
 
 git fetch -q "$REMOTE" main 2>/dev/null || true
