@@ -1,0 +1,25 @@
+# The review page (review/web.py): a queue of what was heard, behind a sign-in (Cloudflare Access's signed token, or its own password
+# login), for the client to look over and Send.
+# Same base as intake (tag verified on Docker Hub 2026-11-24). Standard library only: nothing to pip install.
+# Built from /opt/declankify as the context (compose.yml: `review.build.context: .`).
+FROM python:3.13.18-slim-trixie
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# uid 10003: not the agent's (10001) and not intake's (10002), so an agent container can never write what this one owns
+# (the client's marks and Send requests under /data/reviews).
+RUN useradd --uid 10003 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin review
+WORKDIR /app
+COPY review/web.py review/review.py review/auth.py review/access.py /app/review/
+COPY review/static/ /app/review/static/
+COPY runner/payload.py /app/runner/payload.py
+COPY runner/compose.py /app/runner/compose.py
+
+USER 10003
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["python", "-I", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4).status == 200 else 1)"]
+# The command, the client, the hosts and the Access settings come from compose.yml. It refuses to start without a login (REVIEW_AUTH_DIR)
+# because it listens on the container network, not on loopback.
+CMD ["python", "-I", "-B", "/app/review/web.py", "--client", "unset", "--host", "0.0.0.0", "--data-dir", "/data", "--home-dir", "/home/dc"]

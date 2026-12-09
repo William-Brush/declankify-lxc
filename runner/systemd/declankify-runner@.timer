@@ -1,0 +1,12 @@
+# Fallback sweep: picks up anything the path unit missed (a restart, a crash mid-run). Cheap: with nothing
+# new to do, the runner exits at once.
+[Unit]
+Description=DeClankify runner sweep (%i)
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+Unit=declankify-runner@%i.service
+
+[Install]
+WantedBy=timers.target

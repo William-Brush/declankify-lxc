@@ -1,0 +1,11 @@
+# Pi agent image. Pi's own docs give a plain Dockerfile and say to run it in a container
+# (it has no built-in sandbox). Requires Node 22.19+.
+# Tag verified on Docker Hub 2026-11-24.
+FROM node:24.19.0-bookworm-slim
+ARG PI_VERSION=1.7.0
+RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSION}" \
+ && useradd --uid 10001 --create-home --home-dir /home/pi --shell /usr/sbin/nologin pi
+USER 10001
+ENV HOME=/home/pi
+WORKDIR /out
+ENTRYPOINT ["pi"]

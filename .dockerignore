@@ -1,0 +1,10 @@
+# Build context for Dockerfile.pi is this folder (/opt/declankify on the LXC). Keep secrets
+# and agent homes (models.json holds a key) out of it.
+.env
+*.env
+pi/agent-*/
+intake/
+# The review page's login: users and the cookie-signing key must never end up in an image layer.
+review-auth/
+*.users.json
+session.key

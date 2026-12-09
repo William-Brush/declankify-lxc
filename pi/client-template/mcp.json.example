@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "lofty": {
+      "url": "https://mcp.lofty.com/mcp",
+      "exposure": "direct",
+      "headers": { "Authorization": "Bearer REPLACE-WITH-THE-LOFTY-API-KEY" },
+      "description": "Lofty CRM: find a lead, add notes and properties, create tasks"
+    }
+  }
+}

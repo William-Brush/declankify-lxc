@@ -1,0 +1,446 @@
+{
+ "_about": "Snapshot of the input schemas of the Lofty MCP tools this pipeline uses, read live from the Lofty MCP server with tools/list on 2026-11-29 (public tool metadata, no lead data). Refresh with runner/refresh_lofty_schema.sh and read the diff: a change here means Lofty changed a tool.",
+ "_read_on": "2026-11-29",
+ "protocol": "2025-06-18",
+ "toolCount": 31,
+ "tools": {
+  "manage_leads": {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true,
+    "readOnlyHint": false,
+    "returnDirect": false,
+    "title": "Create, update, assign or delete leads"
+   },
+   "description": "All lead writes: create, update, assign (or preview an assignment), trash, update the property address, add an inquiry or website-activity entry, and create/edit/delete notes and manual log entries. See search_lead_activities to read notes, logs and other activity back. Actions past a risk threshold return needsConfirmation - see the tool result, not this schema, for which ones.",
+   "inputSchema": {
+    "properties": {
+     "action": {
+      "enum": [
+       "create",
+       "update",
+       "trash",
+       "assign",
+       "update_property",
+       "add_inquiry",
+       "add_activity",
+       "add_note",
+       "update_note",
+       "delete_note",
+       "add_manual_log",
+       "delete_manual_log"
+      ],
+      "type": "string"
+     },
+     "confirm_token": {
+      "description": "Replay token from a prior needsConfirmation response.",
+      "type": "string"
+     },
+     "fields": {
+      "description": "create: the new lead body. update/update_property/add_inquiry/add_activity/update_note: the patch applied to every id. add_note: 'content' (required) and 'isPin'. add_manual_log: 'logType' (required, one of logCall/logEmail/logText), 'content' (required), 'leadPhoneNumber' (required when logType=logCall), and optionally 'callingOutcome', 'outboundOrInbound', 'isPin', 'emailSubject'/'toEmail'/'fromEmail' (logEmail only). trash: include 'reason' (required). assign: include 'role' (default 'Agent') and/or 'preview': true.",
+      "type": "object"
+     },
+     "ids": {
+      "description": "Existing lead ids (update/trash/assign/update_property/add_inquiry/add_activity), note ids (update_note/delete_note), or manual log ids (delete_manual_log). Up to 10.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "lead_id": {
+      "description": "Required for add_note and add_manual_log (which lead the new note/log belongs to).",
+      "type": "string"
+     },
+     "owner": {
+      "description": "assign only: an account email, or a team member's name (resolved against the team's member list - ambiguous or no match is a clear error, never a guess). Required unless fields.preview is true.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "type": "object"
+   }
+  },
+  "manage_tasks": {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true,
+    "readOnlyHint": false,
+    "returnDirect": false,
+    "title": "Create, update, complete or delete tasks, calendar events and showings"
+   },
+   "description": "Create, update, delete, complete and un-complete tasks and calendar events. kind=showing: create, update, cancel a property showing or add feedback to it.",
+   "inputSchema": {
+    "properties": {
+     "action": {
+      "description": "kind=task: create, update, delete, complete, uncomplete. kind=showing: create, update, cancel, add_feedback.",
+      "enum": [
+       "create",
+       "update",
+       "delete",
+       "complete",
+       "uncomplete",
+       "cancel",
+       "add_feedback"
+      ],
+      "type": "string"
+     },
+     "confirm_token": {
+      "type": "string"
+     },
+     "fields": {
+      "description": "create: the new task/event body - see properties below for what's required. update: applied to every id in 'ids'. For kind=showing this is a reliable partial patch (startAt/endAt/status/note). For kind=task it is NOT a true partial patch despite accepting a subset of fields (D12) - task updates have been observed failing with a generic 'Invalid parameter' even with every field supplied; treat task updates as unreliable until confirmed otherwise.",
+      "properties": {
+       "address": {
+        "description": "Location text. Optional, fields.type=Appointment only.",
+        "type": "string"
+       },
+       "assignedRole": {
+        "description": "Required for create, unless fields.type is 'Appointment' (that combination follows the Appointment requirements instead - see startAt).",
+        "enum": [
+         "Agent",
+         "Assistant"
+        ],
+        "type": "string"
+       },
+       "assignedRoleId": {
+        "description": "Lead role id to assign the to-do to, custom roles included. Use it instead of assignedRole when the task belongs to a role other than Agent or Assistant; read the ids from a lead's customRoleList. The role must have somebody on that lead.",
+        "type": "integer"
+       },
+       "authorName": {
+        "description": "kind=showing add_feedback: display name of the author.",
+        "type": "string"
+       },
+       "authorType": {
+        "description": "kind=showing add_feedback: buyer_agent, lead, listing_agent or partner (default).",
+        "type": "string"
+       },
+       "content": {
+        "description": "Required for create. The free-text description - there is no separate 'title'/'subject' field; this is it.",
+        "type": "string"
+       },
+       "endAt": {
+        "description": "ISO 8601 with UTC offset. Required for create - the deadline for a to-do, or the end of the appointment's time range.",
+        "type": "string"
+       },
+       "externalId": {
+        "description": "kind=showing: the partner's own id - idempotency key for create and add_feedback.",
+        "type": "string"
+       },
+       "leadId": {
+        "description": "Required for create.",
+        "type": "string"
+       },
+       "listing": {
+        "description": "kind=showing create: exactly one of {listingId} / {mlsOrgId, mlsListingId} / {address}. Required.",
+        "type": "object"
+       },
+       "note": {
+        "description": "kind=showing: free-text note.",
+        "type": "string"
+       },
+       "ownerUserId": {
+        "description": "Lofty user id that owns the appointment. Optional, fields.type=Appointment only; defaults to the calling user. Must be on the same team.",
+        "type": "integer"
+       },
+       "participants": {
+        "description": "Extra appointment attendees. Optional, fields.type=Appointment only.",
+        "properties": {
+         "agents": {
+          "description": "Lofty user ids of agents attending.",
+          "items": {
+           "type": "integer"
+          },
+          "type": "array"
+         },
+         "leads": {
+          "description": "Lead ids attending besides the entry's own lead.",
+          "items": {
+           "type": "integer"
+          },
+          "type": "array"
+         }
+        },
+        "type": "object"
+       },
+       "payload": {
+        "description": "kind=showing add_feedback: structured feedback, stored as-is. One of content or payload is required.",
+        "type": "object"
+       },
+       "startAt": {
+        "description": "ISO 8601 with UTC offset, e.g. '2026-03-01T15:00:00-08:00'. Required for create when fields.type=Appointment; not used otherwise.",
+        "type": "string"
+       },
+       "status": {
+        "description": "kind=showing: requested, scheduled (default on create), in_progress, completed, denied, expired, cancelled.",
+        "type": "string"
+       },
+       "timeZoneCode": {
+        "description": "E.g. 'America/Los_Angeles'. Optional.",
+        "type": "string"
+       },
+       "type": {
+        "description": "Required for create. 'Other'/'Call'/'Email'/'Text' are to-dos; 'Appointment' is a calendar appointment (see startAt).",
+        "enum": [
+         "Other",
+         "Call",
+         "Email",
+         "Text",
+         "Appointment"
+        ],
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
+     "ids": {
+      "description": "Existing ids, for update/delete/complete/uncomplete/cancel/add_feedback - the composite ids search_tasks itself returns (kind=task) or showing ids (kind=showing). Up to 10.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "kind": {
+      "description": "Default 'task'. 'showing' manages property showings: create one for a lead, update its time/status/note, cancel it, or add feedback. Only showings this partner created can be updated, cancelled or given feedback.",
+      "enum": [
+       "task",
+       "showing"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "type": "object"
+   }
+  },
+  "search_lead_activities": {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true,
+    "readOnlyHint": true,
+    "returnDirect": false,
+    "title": "Search lead activity, calls, texts, emails, notes and logs"
+   },
+   "description": "Everything that happened on a lead, or across every lead one agent touched: calls, texts, emails, notes, manual log entries, system events (stage changes, assignment/routing, subscriptions, smart-plan tasks), and the unified activity timeline. Writing a note or manual log entry is manage_leads (actions add_note/update_note/delete_note/add_manual_log/delete_manual_log) - this tool is read-only.",
+   "inputSchema": {
+    "properties": {
+     "channel": {
+      "default": "all",
+      "description": "'all' is the unified timeline (calls, texts, emails and manual logs, both auto-captured and agent-logged, in order) - it does not include notes (D9) or system events, which are their own channels. 'system_log' is the lead's system event audit trail (stage changes, assignment/routing, subscriptions, smart-plan tasks).",
+      "enum": [
+       "all",
+       "note",
+       "manual_log",
+       "call",
+       "sms",
+       "email",
+       "system_log"
+      ],
+      "type": "string"
+     },
+     "cursor": {
+      "description": "Opaque paging cursor from a prior page.",
+      "type": "string"
+     },
+     "filters": {
+      "description": "Extra query parameters for the resolved endpoint - includeSystemNote for channel=note, startTime/endTime for scope=agent (required there, as epoch milliseconds - not an ISO date string, D10), startTime/endTime/pageNumber/pageSize for channel=system_log (pageNumber is 0-based; limit/cursor are not used for this channel).",
+      "type": "object"
+     },
+     "id": {
+      "description": "Fetch one entry by id instead of searching. Not valid for channel=all or channel=system_log (no single-item endpoint exists for either) or scope=agent.",
+      "type": "string"
+     },
+     "include_recording_url": {
+      "description": "channel=call with id set only: kept for compatibility - the call record fetched by id always carries its recordingUrl.",
+      "type": "boolean"
+     },
+     "lead_id": {
+      "description": "Required when scope=lead.",
+      "type": "string"
+     },
+     "limit": {
+      "type": "integer"
+     },
+     "log_type": {
+      "description": "Required when searching channel=manual_log (not set with id).",
+      "type": "string"
+     },
+     "scope": {
+      "default": "lead",
+      "description": "'lead' looks at one lead's history; 'agent' searches across every lead the caller has touched (e.g. 'how many texts did I send this month').",
+      "enum": [
+       "lead",
+       "agent"
+      ],
+      "type": "string"
+     }
+    },
+    "type": "object"
+   }
+  },
+  "search_leads": {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true,
+    "readOnlyHint": true,
+    "returnDirect": false,
+    "title": "Search leads"
+   },
+   "description": "Filter leads by status, source, tag, owner or custom field; fetch one or many by id; read the property searches a lead has saved (scope=\"saved_searches\" with lead_id). Set group_by (optionally with metric) instead of paging through records yourself when the question is a count or sum, not a list - e.g. \"how many leads per source last month\". Notes, manual logs, calls, texts, emails and the activity timeline live in search_lead_activities, not here; lead writes live in manage_leads, saved-search writes in create_saved_search, update_saved_search, delete_saved_search, pause_saved_searches and resume_saved_searches.",
+   "inputSchema": {
+    "properties": {
+     "cursor": {
+      "description": "Opaque paging cursor from a prior page.",
+      "type": "string"
+     },
+     "filters": {
+      "description": "stage, source, phone, email, assignedUserId, contacted, allTags, anyTags, groupIds, key (free text), and more - see the Lofty API reference.",
+      "type": "object"
+     },
+     "group_by": {
+      "description": "Field name to group by (e.g. 'stage', 'source'). When set, returns aggregated counts/sums instead of lead records.",
+      "type": "string"
+     },
+     "ids": {
+      "description": "Fetch these leads by id (full records). Up to 100. When present, filters/sort/limit/cursor/group_by/metric are ignored.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "lead_id": {
+      "description": "With scope='saved_searches': the lead whose saved searches to list (required). Deprecated: lead_id alone, with no scope/ids, still lists saved searches - pass scope='saved_searches' instead.",
+      "type": "string"
+     },
+     "limit": {
+      "type": "integer"
+     },
+     "metric": {
+      "description": "Requires group_by: 'count', or 'sum:<field>' / 'avg:<field>' for a numeric field. Defaults to 'count'.",
+      "type": "string"
+     },
+     "scope": {
+      "description": "What to read. 'leads' (default): search or fetch leads. 'saved_searches': list one lead's saved property searches / market snapshots - requires lead_id; ids/filters/sort/limit/cursor/group_by/metric are ignored.",
+      "enum": [
+       "leads",
+       "saved_searches"
+      ],
+      "type": "string"
+     },
+     "sort": {
+      "description": "Exact enum name, case-sensitive - not a display label or a camelCase/'-'-prefixed field name. Defaults to CreateTime descending.",
+      "enum": [
+       "Default",
+       "LastContact",
+       "LastCall",
+       "LastEmail",
+       "A2Z",
+       "LastActivity",
+       "Inquries",
+       "CreateTime",
+       "DeleteTime",
+       "AssignTime",
+       "Score",
+       "Activity",
+       "Communication",
+       "HasDrip",
+       "HasAlert",
+       "Task",
+       "Lender",
+       "ActivitySearch",
+       "ActivityViews",
+       "ActivityFavorites",
+       "DripStatus",
+       "DripOpenRate",
+       "AlertFrequency",
+       "AlertOpenRate",
+       "SCOREV2",
+       "SmartPlanStatus",
+       "FirstName",
+       "LastName"
+      ],
+      "type": "string"
+     }
+    },
+    "type": "object"
+   }
+  },
+  "search_tasks": {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true,
+    "readOnlyHint": true,
+    "returnDirect": false,
+    "title": "Search tasks, appointments, calendar events and showings"
+   },
+   "description": "Tasks and calendar events - list, fetch one by id, the caller's own tasks across every lead, or open meeting slots. kind=showing switches to property showings (list, fetch one, or its feedback). Writes live in manage_tasks.",
+   "inputSchema": {
+    "properties": {
+     "assignee": {
+      "type": "string"
+     },
+     "available_slots": {
+      "description": "Open meeting slots.",
+      "type": "boolean"
+     },
+     "completed": {
+      "type": "boolean"
+     },
+     "cursor": {
+      "type": "string"
+     },
+     "due_between": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "feedback": {
+      "description": "kind=showing with id only: return the showing's feedback entries instead of the showing.",
+      "type": "boolean"
+     },
+     "filters": {
+      "description": "Extra query parameters - startTime/endTime/includeFinished/page/pageSize/sort for a search or my_tasks (a wide default time window is used when neither startTime nor endTime is supplied), startTime/endTime for available_slots; startAt/endAt (ISO 8601) and externalId for kind=showing.",
+      "type": "object"
+     },
+     "id": {
+      "description": "Fetch one by id instead of searching. kind=task: accepts either the composite id this tool itself returns, or a bare id (tried against both tasks and appointments). kind=showing: the showing id.",
+      "type": "string"
+     },
+     "kind": {
+      "description": "What to search. Default 'task' = tasks, appointments and calendar events. 'showing' = property showings on a lead (created by partners or inside Lofty): list them, fetch one by id, or fetch one showing's feedback with id + feedback=true.",
+      "enum": [
+       "task",
+       "showing"
+      ],
+      "type": "string"
+     },
+     "lead_id": {
+      "description": "Optional filter - restrict to one lead. Returns that lead's tasks and appointments for every assignee, with no time window; limit/cursor still apply.",
+      "type": "string"
+     },
+     "limit": {
+      "type": "integer"
+     },
+     "my_tasks": {
+      "description": "The caller's own tasks and events across every lead.",
+      "type": "boolean"
+     },
+     "status": {
+      "description": "kind=showing only: requested, scheduled, in_progress, completed, denied, expired or cancelled.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   }
+  }
+ }
+}

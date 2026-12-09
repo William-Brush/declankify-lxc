@@ -1,0 +1,13 @@
+# Starts the runner when the client presses Send on the review page: the page leaves one small request file per memo in
+# reviews/<client>/outbox/, and the runner takes them (a normal run does that first). The 5-minute sweep timer is the backstop if
+# this misses or the runner is busy. Written 2026-11-28; NOT yet tried under systemd (the memo path unit beside it is).
+# The folder must exist before this unit starts: mkdir -p /srv/declankify/reviews/<client>/outbox (bootstrap.sh does it).
+[Unit]
+Description=Start the DeClankify runner when the client presses Send (%i)
+
+[Path]
+PathChanged=/srv/declankify/reviews/%i/outbox
+Unit=declankify-runner@%i.service
+
+[Install]
+WantedBy=multi-user.target

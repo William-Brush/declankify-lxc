@@ -1,0 +1,179 @@
+# DeClankify LXC stack. See README.md in this folder. Lives at /opt/declankify/compose.yml.
+# Validated with `docker compose config -q` only; never started by the author (static check only).
+#
+#   docker compose up -d --build                        default stack: intake only (no Tailscale needed)
+#   docker compose --profile ingress up -d              + Tailscale Funnel in front of intake (later)
+#   docker compose --profile agents build agent         build the (shared) Pi agent image
+#   ./agent.sh <client-slug> --no-approve -p "<task>"   one-shot agent for ONE client (see agent.sh)
+#
+# Update: bump a pinned tag/version (here or in .env), then `docker compose up -d --build`.
+# Secrets: .env (chmod 600) holds UPLOAD_TOKEN_HASHES / ADMIN_TOKEN_HASHES (hashes only) and TS_AUTHKEY. Each service
+# gets only the variables it needs (no env_file), so the Tailscale key never reaches intake.
+name: declankify
+
+services:
+  # ---- default: intake (FastAPI), no profile, always part of `up` -------------------------
+  intake:
+    build: ./intake
+    image: declankify/intake:${INTAKE_VERSION:-0.1.0}
+    user: "10002:10002"                    # owns /srv/declankify/buckets (bootstrap.sh chowns it)
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]               # uploads spool to /data/.staging (TMPDIR), not RAM
+    environment:
+      DATA_DIR: /data
+      TMPDIR: /data/.staging/spool
+      UPLOAD_TOKEN_HASHES: ${UPLOAD_TOKEN_HASHES:-}     # phone tokens, PUT only. Empty is allowed: refuses all uploads
+      ADMIN_TOKEN_HASHES: ${ADMIN_TOKEN_HASHES:-}       # server-side tokens: list/read/audio/PATCH. Empty: refuses all
+      BUCKET_TOKEN_HASHES: ${BUCKET_TOKEN_HASHES:-}     # legacy name: non-empty makes intake refuse to start
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-104857600}  # 100 MiB audio cap
+      MAX_TRANSCRIPT_BYTES: ${MAX_TRANSCRIPT_BYTES:-2097152}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
+      AUTH_FAIL_LIMIT_PER_MINUTE: ${AUTH_FAIL_LIMIT_PER_MINUTE:-30}
+    volumes:
+      - /srv/declankify/buckets:/data      # Proxmox mp0; `down -v` cannot touch it
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 128
+
+  # ---- review: the client's queue and Send button, behind a login (decision D8 + D10). Listens on `internal` only ----------
+  # Way in: a reverse proxy on another machine (Traefik behind a Cloudflare tunnel, decision D10) reaching the published port
+  # below, under the name(s) in REVIEW_PUBLIC_HOSTS. Its own step, and only
+  # after a user exists. It may only START with a login: web.py refuses a non-loopback bind without one.
+  review:
+    build:
+      context: .
+      dockerfile: Dockerfile.review
+    image: declankify/review:${REVIEW_VERSION:-0.1.0}
+    user: "10003:10003"                    # owns /srv/declankify/reviews/<client>; never the agent's uid (10001)
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]
+    environment:
+      REVIEW_ALLOW_BIND: "1"               # listens on the private container network; the sign-in below is mandatory
+      REVIEW_AUTH_DIR: /auth               # users + signing key; add users with review/auth.py on the host (install-review.sh)
+      REVIEW_COOKIE_SECURE: ${REVIEW_COOKIE_SECURE:-1}   # Funnel ends TLS in front of us: cookies are Secure, HSTS on
+      REVIEW_PUBLIC_HOSTS: ${REVIEW_PUBLIC_HOSTS:-}      # the name(s) it is served under; any other Host is refused
+      # Cloudflare Access (decision D10): all three or none. A request carrying Cloudflare's SIGNED token (checked here: signature, issuer,
+      # this application's AUD tag, expiry, and the email being on this list) is signed in as that email, with no second password.
+      REVIEW_ACCESS_TEAM: ${REVIEW_ACCESS_TEAM:-}        # the Zero Trust team name, e.g. myteam (= myteam.cloudflareaccess.com)
+      REVIEW_ACCESS_AUD: ${REVIEW_ACCESS_AUD:-}          # Zero Trust > Access > Applications > this app > Overview > Application Audience (AUD) Tag
+      REVIEW_ACCESS_EMAILS: ${REVIEW_ACCESS_EMAILS:-}    # comma-separated: who may get in (the same people as the Access policy)
+    command: ["python", "-I", "-B", "/app/review/web.py", "--client", "${REVIEW_CLIENT:-}", "--host", "0.0.0.0", "--port", "8080",
+              "--data-dir", "/data", "--home-dir", "/home/dc"]
+    volumes:
+      - /srv/declankify/derived:/data/derived:ro      # what the runner extracted and applied: read only
+      - /srv/declankify/buckets:/data/buckets:ro      # meta.json (when a memo was recorded): read only
+      - /srv/declankify/reviews:/data/reviews         # the client's marks and Send requests: the only writable part
+      - ./clients:/home/dc/clients:ro                 # time zone
+      - ./review-auth:/auth:ro                        # users and signing key: the page never writes them
+    ports:
+      # Where a reverse proxy on ANOTHER machine (e.g. Traefik, for the name in REVIEW_PUBLIC_HOSTS) reaches the page. Default: this
+      # machine's loopback only. To let that proxy in, set REVIEW_PUBLISH=<this LXC's LAN address>:8080 in .env (install-review.sh --publish).
+      # That port is on the home network, where Cloudflare is NOT in the path: the sign-in (Access's signed token, or the password login)
+      # is what guards it, never "it is behind Cloudflare".
+      - "${REVIEW_PUBLISH:-127.0.0.1:8080}:8080"
+    networks: [internal, web]              # `internal` has no egress and cannot publish a port; `web` lets this one port be published AND lets
+                                           # the page fetch Cloudflare's token-signing keys (one fixed https address, access.py: nothing else is sent out)
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.5"
+    pids_limit: 64
+
+  # ---- ingress: Tailscale Funnel. NOT started until the tailnet/ACL decision is made ---------
+  tailscale:
+    profiles: ["ingress"]
+    image: tailscale/tailscale:${TAILSCALE_VERSION:-v1.104.7}   # stable tag seen on Docker Hub 2026-11-24
+    hostname: declankify                   # PUBLIC (cert-transparency logs): NEVER a client name
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}          # first registration only; ts-state keeps the identity after
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json  # HTTPS :443 + AllowFunnel -> http://intake:8000
+      TS_USERSPACE: "true"                 # image default, stated explicitly: no /dev/net/tun, no NET_ADMIN
+      TS_AUTH_ONCE: "true"
+      # Health endpoint for the healthcheck below. ASSUMED from Tailscale's container docs, not run:
+      # if the container reports unhealthy, check these two variable names for the pinned version.
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: "127.0.0.1:9002"
+      # TS_EXTRA_ARGS: "--advertise-tags=tag:declankify"   # only if joining the main tailnet (spec section 6)
+    volumes:
+      - ts-state:/var/lib/tailscale        # node identity: do not delete casually
+      - ./serve.json:/config/serve.json:ro
+    networks: [edge, internal]
+    depends_on:
+      intake:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9002/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.5"
+
+  # ---- agents: ONE service for every client, started on demand by ./agent.sh, never long-running --
+  # The client comes from AGENT_CLIENT, set by agent.sh after it validates the slug. Each run mounts
+  # only that client's memos (read-only), derived folder and agent home. Mounts use
+  # create_host_path:false so a wrong/missing slug fails instead of creating a root-owned folder.
+  agent:
+    profiles: ["agents"]
+    build:
+      context: .
+      dockerfile: Dockerfile.pi
+      args:
+        PI_VERSION: "${PI_VERSION:-1.7.0}"   # npm `latest` checked 2026-11-29; 1.6.0 before that
+    image: declankify/pi:${PI_VERSION:-1.7.0}
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=64m"]
+    environment:
+      HOME: /home/pi
+    volumes:
+      - type: bind                         # this client's memos only, read-only
+        source: /srv/declankify/buckets/${AGENT_CLIENT:-unset}
+        target: /in
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind                         # drafts: the only writable client path
+        source: /srv/declankify/derived/${AGENT_CLIENT:-unset}
+        target: /out
+        bind: {create_host_path: false}
+      - type: bind                         # models.json, sessions (agent home)
+        source: ./pi/agent-${AGENT_CLIENT:-unset}
+        target: /home/pi/.pi/agent
+        bind: {create_host_path: false}
+    networks: [agents]
+    restart: "no"
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 256
+
+networks:
+  internal:
+    internal: true        # no egress, no published ports: intake is reachable only via tailscale
+  edge: {}                # egress for tailscale (coordination + relays)
+  agents: {}              # egress for the model endpoint / Lofty; restrict with the CT firewall
+  web: {}                 # only the review page: lets it publish one port (see its `ports:`); it opens no connections of its own
+
+volumes:
+  ts-state: {}
